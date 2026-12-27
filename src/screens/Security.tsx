@@ -16,7 +16,7 @@ export function Security({ show }: { show: string | null }) {
   const { data, me, today, backend, reload, say } = useStore();
   const lock = useLock();
   const [open, setOpen] = useState<Open>(null);
-  const spouse = data.members.find((m) => m.user_id !== me.user_id);
+  const other = data.members.find((m) => m.user_id !== me.user_id);
   const hasCode = data.safety.codes.includes(me.user_id);
   const others = data.safety.devices.filter((d) => !d.here);
 
@@ -40,7 +40,7 @@ export function Security({ show }: { show: string | null }) {
       <main className="page narrow">
         {show === 'new' && (
           <section className="section">
-            <p className="lead">Welcome, {me.name}.</p>
+            <p className="lead">Welcome.</p>
             <p>{lock.can ? 'Your password is the first lock. The next two make the budget much harder to break into, and each takes about a minute.' : 'Your password is the first lock. A sign-in code makes the budget much harder to break into, and takes about a minute.'}</p>
             <div className="actions"><a className="button quiet" href="#/now">Later, open the budget</a></div>
           </section>
@@ -65,8 +65,8 @@ export function Security({ show }: { show: string | null }) {
             )}
             <Part icon="type" name="Password" more="Change it when someone may have seen it." onOpen={() => setOpen('password')} />
           </ul>
-          {spouse && !data.safety.codes.includes(spouse.user_id) && (
-            <p className="soft small" style={{ marginTop: 10 }}>{spouse.name} has no sign-in code yet. Both logins open the same budget, so it helps most when both of you have one.</p>
+          {other && !data.safety.codes.includes(other.user_id) && (
+            <p className="soft small" style={{ marginTop: 10 }}>The other login has no sign-in code yet. Both open the same budget, so it helps most when both have one.</p>
           )}
         </section>
 
@@ -131,13 +131,12 @@ function CodeSheet({ onClose }: { onClose: () => void }) {
 }
 
 function CodeOn({ onClose }: { onClose: () => void }) {
-  const { data, me, backend, reload } = useStore();
+  const { backend, reload } = useStore();
   const [setup, setSetup] = useState<CodeSetup | null>(null);
   const [asks] = useState(asksPassword);
   const [password, setPassword] = useState('');
   const [code, setCode] = useState('');
   const [done, setDone] = useState(false);
-  const spouse = data.members.find((m) => m.user_id !== me.user_id)?.name ?? 'your spouse';
   const start = useStep(async () => setSetup(await backend.startCode(asks ? password : null)));
   const finish = useStep(async () => {
     await backend.finishCode(setup!.id, code);
@@ -150,7 +149,7 @@ function CodeOn({ onClose }: { onClose: () => void }) {
       <>
         <p className="state good" role="status"><Icon name="check" size={20} />The sign-in code is on</p>
         <p style={{ marginTop: 10 }}>This device stays signed in. A new one asks for your password, and then for the six digits.</p>
-        <p style={{ marginTop: 10 }}><b>If you lose your phone,</b> {spouse} makes a family code for you in Settings. With it you choose a new password, and the sign-in code goes off until you set it up again.</p>
+        <p style={{ marginTop: 10 }}><b>If you lose your phone,</b> a family code lets you in again. The other login makes one in Settings. With it you choose a new password, and the sign-in code goes off until you set it up again.</p>
         <div className="actions"><button className="button" onClick={onClose}>Done</button></div>
       </>
     );

@@ -21,6 +21,8 @@ export interface Line {
   /** What was really spent in a recent month, for comparison. */
   last_actual: number | null;
   debt_id: string | null;
+  /** The investment this money goes into. */
+  investment_id: string | null;
   sort: number;
   archived: boolean;
 }
@@ -74,10 +76,40 @@ export interface Debt {
   rate: number;
   /** Monthly fee added by the lender. */
   fee: number;
+  /** What you pay on top of the instalment every payday. Null when the plan works it out. */
+  extra: number | null;
   account: string;
   credit_limit: number | null;
+  /** What was owed at the start, to show how far you have come. For the overdraft that is its limit. */
+  began: number | null;
   note: string;
   sort: number;
+}
+
+/** A place where money is saved or invested. What goes in every month is on the budget lines that belong to it. */
+export interface Investment {
+  id: string;
+  name: string;
+  /** Where it is, like the name of a bank. */
+  place: string;
+  /** The amount it should reach, and the payday by which. */
+  goal: number | null;
+  goal_by: string | null;
+  /** Yearly growth or interest that you expect, as a fraction. */
+  growth: number;
+  /** What goes in on top every payday once all debts are gone. */
+  later: number;
+  sort: number;
+  archived: boolean;
+}
+
+/** What an investment was worth on a day, as its own app or statement says. */
+export interface InvestmentValue {
+  id: string;
+  investment_id: string;
+  on_date: string;
+  amount: number;
+  created_at: string;
 }
 
 export interface Rule {
@@ -89,7 +121,8 @@ export interface Rule {
 export interface Household {
   id: string;
   name: string;
-  /** Every loan and the overdraft should be gone by this payday. */
+  /** The paydays by which the overdraft, every loan and the car should be gone. */
+  overdraft_by: string;
   loans_by: string;
   car_by: string;
   /** First pay month the app keeps track of. */
@@ -98,6 +131,7 @@ export interface Household {
 
 export interface Member {
   user_id: string;
+  /** The name they sign in with. */
   name: string;
   account: string;
 }
@@ -136,6 +170,8 @@ export interface Data {
   txns: Txn[];
   balances: Balance[];
   debts: Debt[];
+  investments: Investment[];
+  investmentValues: InvestmentValue[];
   rules: Rule[];
   safety: Safety;
 }

@@ -19,6 +19,7 @@ export function ruleMatches(pattern: string, description: string): boolean {
 type Way = 'in' | 'out' | 'any';
 const words = (list: string): RegExp => new RegExp(`(?:^| )(?:${list})(?: |$)`);
 
+/* The first one that fits counts. Mr D brings the groceries here, unless the name says which takeaway it was. */
 const KNOWN: [slot: string, way: Way, match: RegExp][] = [
   ['salary', 'in', words('salary transfer|payroll|salaris|salary')],
   ['interest', 'any', words('int on debit balance|dr interest rebate|debit interest|overdraft interest')],
@@ -28,8 +29,8 @@ const KNOWN: [slot: string, way: Way, match: RegExp][] = [
   ['loan', 'out', words('debicheck debit order capitec|loan repayment|personal loan')],
   ['car', 'out', words('nedabf mfc|mfc|wesbank|motor finance')],
   ['carinsurance', 'any', words('king price.*|cartrack|outsurance|santam|miway|netstar|tracker|discovery insure|auto general|momentum insure')],
-  ['takeaways', 'any', words('mrd|mr d|mr d food|uber eats|bolt food|kfc|mcd|mcdonalds?|bk|burger king|nandos|steers|debonairs(?: pizza)?|wimpy|panarottis|spur|ocean basket|romans pizza|roman s pizza|chicken licken|fishaways|barcelos|galitos|mugg bean|seattle coffee.*|vida e.*|starbucks|krispy kreme|restaurant|cafe|coffee|bakery|grill')],
-  ['groceries', 'any', words('pick n pay|pnp|checkers|sixty60|shoprite|usave|spar|superspar|kwikspar|woolworths|food lovers.*|boxer|makro|[a-z]*superette|butchery|fruit veg.*')],
+  ['takeaways', 'any', words('uber eats|bolt food|kfc|mcd|mcdonalds?|bk|burger king|nandos|steers|debonairs(?: pizza)?|wimpy|panarottis|spur|ocean basket|romans pizza|roman s pizza|chicken licken|fishaways|barcelos|galitos|mugg bean|seattle coffee.*|vida e.*|starbucks|krispy kreme|restaurant|cafe|coffee|bakery|grill')],
+  ['groceries', 'any', words('mrd|mr d|pick n pay|pnp|checkers|sixty60|shoprite|usave|spar|superspar|kwikspar|woolworths|food lovers.*|boxer|makro|[a-z]*superette|butchery|fruit veg.*')],
   ['fuel', 'any', words('fuel|garage|service station|engen|sasol|shell|bp|caltex|astron.*|total ?energies|puma energy|toll(?: pla.*)?|[a-z0-9 ]*toll pla|[a-z]+ plaza|sanral|parking|admyt|car wash|tiger wheel.*|supa quick|hi q|autozone|midas|mechanic|licen[cs]e renewal')],
   ['rides', 'any', words('bolt|uber|indrive|gautrain')],
   ['medical', 'any', words('clicks|dis chem|dischem|medirite|pharmacy|apteek|doctor|dr|dentist|dental|hospital|clinic|optom.*|spec savers|lancet.*|pathcare|ampath')],

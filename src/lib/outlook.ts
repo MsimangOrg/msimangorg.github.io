@@ -1,7 +1,10 @@
-import { daysBetween, nextMonth } from './dates.ts';
-import { accountsOf, currentMonth, earlyStarts, monthStatus, oldBalances, planInput, unknownLoans, type MonthStatus, type OldBalance } from './month.ts';
-import { extraNeeded, makePlan, mostLoanOnTime, suggestedLimit, type Plan, type PlanInput } from './plan.ts';
-import type { Data, Debt } from './types.ts';
+import { addDays, nextMonth } from './dates.ts';
+import { r2 } from './money.ts';
+import { accountsOf, currentMonth, earlyStarts, meanwhile, monthStatus, oldBalances, planInput, unknownLoans, type MonthStatus, type OldBalance } from './month.ts';
+import {
+  ASK_AFTER, OVERDRAFT_INTEREST, debtsOnTime, extraNeeded, largest, makePlan, monthTotals, plannedFor, roomOn, suggestedLimit, type Plan, type PlanInput, type PlanMonth,
+} from './plan.ts';
+import type { Data, Debt, DebtKind } from './types.ts';
 
 /** This month as it is really going, and the payoff plan that follows from it. */
 export interface Outlook {
@@ -21,80 +24,92 @@ export function outlook(data: Data, today: string, extra = 0): Outlook {
   const month = currentMonth(today, accountsOf(data), earlyStarts(data));
   const status = monthStatus(data, month, today);
   const from = nextMonth(month);
-  const input = status.landing === null ? null : planInput(data, from, status.landing, extra);
+  // The bank stops at the limit, so that is the worst the next payday can start with.
+  const input = status.landing === null ? null : planInput(data, from, r2(status.landing - status.over), meanwhile(status), extra);
   return { month, status, from, input, plan: input && makePlan(input), unknown: unknownLoans(data), old: oldBalances(data, today) };
 }
 
-/** The last payday that still has something to clear, for the overdraft and the loans. */
-export function loansDone(plan: Plan, input: PlanInput): string | null {
-  const paydays = [plan.overdraftClosed, ...input.debts.filter((d) => d.kind === 'loan').map((d) => plan.closed[d.id])];
-  return paydays.some((p) => p === null) ? null : (paydays as string[]).reduce((a, b) => (a > b ? a : b));
-}
+/** When each kind of debt is gone. Null means not within four years. Undefined means there is none, or nobody has filled it in. */
+export type Dates = Record<DebtKind, string | null | undefined>;
 
-/** When each debt is gone. Null means not within four years. Undefined means there is none, or nobody has filled it in. */
-export interface Dates {
-  overdraft: string | null | undefined;
-  loans: string | null | undefined;
-  car: string | null | undefined;
-}
-export function payoffDates(data: Data, { plan, input }: Outlook): Dates | null {
+export function payoffDates(data: Pick<Data, 'debts'>, { plan, input }: Pick<Outlook, 'plan' | 'input'>): Dates | null {
   if (!plan || !input) return null;
-  const car = input.debts.find((d) => d.kind === 'car');
-  const hasLoans = input.debts.some((d) => d.kind === 'loan');
+  const last = (kind: 'loan' | 'car') => {
+    const paydays = input.debts.filter((d) => d.kind === kind).map((d) => plan.closed[d.id]);
+    return paydays.length === 0 ? undefined : paydays.reduce((a, b) => (a === null || b === null ? null : a > b ? a : b));
+  };
   return {
     overdraft: data.debts.some((d) => d.kind === 'overdraft') ? plan.overdraftClosed : undefined,
-    loans: hasLoans ? loansDone(plan, input) : undefined,
-    car: car ? plan.closed[car.id] : undefined,
+    loan: last('loan'),
+    car: last('car'),
   };
 }
 
-/**
- * The most a loan can be today and still be gone, together with the overdraft, by the
- * family's date. `wholePlan` false asks about the loan alone.
- */
-export function mostLoanToday(data: Data, view: Outlook, loan: Debt, today: string, wholePlan = true, extra = 0): number | null {
-  if (view.status.landing === null) return null;
-  const atPayday = mostLoanOnTime(planInput(data, view.from, view.status.landing, extra, true), loan.id, wholePlan);
-  return Math.floor(atPayday / (1 + (loan.rate * daysBetween(today, view.from)) / 365));
+/** What the plan does in a pay month, also in the one that is going on now. Null when it does not get that far. */
+export const stepIn = (view: Outlook, month: string): PlanMonth | null =>
+  month === view.month ? view.status.step : (view.plan?.months.find((m) => m.month === month) ?? null);
+
+/** What the budget of a pay month leaves for the debts: the instalments, and everything on top of them. */
+export function forDebts(data: Pick<Data, 'lines' | 'monthLines'>, month: string): number {
+  const instalments = data.lines.filter((l) => l.debt_id && !l.archived).reduce((sum, l) => sum + plannedFor(l, month, data.monthLines), 0);
+  return r2(monthTotals(data.lines, month, data.monthLines).left + instalments);
+}
+
+/** The first payday after the last debt, and what is free every month from then on. Null while nobody can tell. */
+export function freeFrom(data: Data, view: Outlook): { month: string; amount: number } | null {
+  if (!view.plan?.allClosed || view.unknown.length) return null;
+  const month = nextMonth(view.plan.allClosed);
+  return { month, amount: forDebts(data, month) };
+}
+
+/** The first payday on which a debt gets something on top of its instalment, and how much. */
+export function firstExtra(plan: Plan, debtId: string): { month: string; amount: number } | null {
+  const first = plan.months.find((m) => (m.debts[debtId]?.extra ?? 0) > 0);
+  return first ? { month: first.month, amount: first.debts[debtId].extra } : null;
+}
+
+/** When a loan would be gone with nothing but its instalment. Null when that takes more than ten years. */
+export function withoutExtra(input: PlanInput, debtId: string): string | null {
+  const debt = input.debts.find((d) => d.id === debtId);
+  if (!debt) return null;
+  let owed = debt.balance;
+  let month = input.from;
+  for (let i = 0; i < 120; i++, month = nextMonth(month)) {
+    owed -= input.instalmentFor(debtId, month);
+    if (owed <= 0.005) return month;
+    owed = owed * (1 + debt.rate / 12) + debt.fee;
+  }
+  return null;
+}
+
+/** The most a loan can be today and still be gone by its date, with the overdraft closed by its own. Null when nobody can tell. */
+export function mostLoanToday(data: Data, loan: Debt, today: string): number | null {
+  const owing = (balance: number) => outlook({ ...data, debts: data.debts.map((d) => (d.id === loan.id ? { ...d, balance, balance_on: today } : d)) }, today).plan;
+  return owing(0) && (largest((balance) => debtsOnTime(owing(balance)!)) ?? 0);
 }
 
 /**
- * The largest once-off cost in a pay month that still leaves the overdraft and every loan gone
- * by the family's date. Null when a cost in that month cannot touch them, or nobody can tell.
+ * The largest once-off cost in a pay month that still leaves every goal on time that is on time now.
+ * Null when a cost in that month cannot touch them, or nobody can tell.
  */
 export function roomFor(view: Outlook, month: string): number | null {
-  const { input } = view;
-  if (!input || view.unknown.length || month > input.loansBy) return null;
-  const fits = (cost: number) =>
-    makePlan(
-      month < view.from
-        ? { ...input, overdraft: input.overdraft + cost * (1 + input.overdraftRate / 12) }
-        : { ...input, leftFor: (m) => input.leftFor(m) - (m === month ? cost : 0) },
-    ).onTime;
-  if (!fits(0)) return 0;
-  let low = 0;
-  let high = 1_000_000;
-  while (high - low > 1) {
-    const mid = (low + high) / 2;
-    if (fits(mid)) low = mid;
-    else high = mid;
-  }
-  return Math.floor(low);
+  return !view.input || view.unknown.length ? null : roomOn(view.input, month);
 }
 
-export const extraToMakeIt = (view: Outlook): number | null => (view.input ? extraNeeded(view.input) : null);
+/** What the budget would have to leave more every month to have one kind of debt gone on its date. Null when no amount would do. */
+export const extraToMakeIt = (view: Outlook, kind: DebtKind): number | null => (view.input ? extraNeeded(view.input, (plan) => !plan.late[kind]) : null);
 
 /**
  * The new overdraft limit to ask the bank for, once this month's salaries are in.
  * Null when there is nothing to lower.
  */
-export function limitStep(data: Data, view: Outlook): { debt: Debt; now: number; next: number } | null {
+export function limitStep(data: Data, view: Outlook): { debt: Debt; now: number; next: number; on: string } | null {
   const debt = data.debts.find((d) => d.kind === 'overdraft');
   const { step, landing } = view.status;
   if (!debt?.credit_limit || !step || landing === null || step.left <= 0) return null;
   if (view.status.lines.some((s) => s.line.slot === 'salary' && s.left > 0)) return null;
   const next = suggestedLimit(Math.max(landing, step.overdraft.after));
-  return next < debt.credit_limit ? { debt, now: debt.credit_limit, next } : null;
+  return next < debt.credit_limit ? { debt, now: debt.credit_limit, next, on: addDays(view.month, ASK_AFTER) } : null;
 }
 
 export interface Move {
@@ -105,20 +120,43 @@ export interface Move {
   why: 'short' | 'spare';
 }
 
+/** What to do about an account that holds `end` on the last day of the month, next to `home`, the one with the overdraft. */
+function moveFor(home: string, account: string, end: number, spare: boolean): Move[] {
+  if (end < -50) return [{ from: home, to: account, amount: Math.ceil(-end / 50) * 50, why: 'short' }];
+  return end >= 100 && spare ? [{ from: account, to: home, amount: Math.floor(end / 50) * 50, why: 'spare' }] : [];
+}
+const homeOf = (data: Pick<Data, 'debts'>) => data.debts.find((d) => d.kind === 'overdraft')?.account;
+
 /**
  * Money to move between the two accounts. Only one of them has an overdraft, so the other
  * must not run dry, and anything it does not need works harder against the overdraft.
  */
 export function moneyMoves(data: Data, view: Outlook): Move[] {
-  const home = data.debts.find((d) => d.kind === 'overdraft')?.account;
+  const home = homeOf(data);
   if (!home) return [];
+  const inOverdraft = (view.status.ends.find((e) => e.account === home)?.amount ?? 0) < 0;
   return view.status.ends
     .filter((e) => e.account !== home)
-    .flatMap(({ account, amount }): Move[] => {
+    .flatMap(({ account, amount }) => {
       const waiting = view.status.lines.some((s) => s.line.slot === 'salary' && s.line.account === account && s.left > 0);
-      if (amount < -50) return [{ from: home, to: account, amount: Math.ceil(-amount / 50) * 50, why: 'short' }];
-      const inOverdraft = (view.status.ends.find((e) => e.account === home)?.amount ?? 0) < 0;
-      if (amount >= 100 && !waiting && inOverdraft) return [{ from: account, to: home, amount: Math.floor(amount / 50) * 50, why: 'spare' }];
-      return [];
+      return moveFor(home, account, amount, !waiting && inOverdraft);
+    });
+}
+
+/** The same for the next payday, as it looks now. */
+export function movesOnPayday(data: Data, view: Outlook): Move[] {
+  const home = homeOf(data);
+  const step = view.plan?.months[0];
+  if (!home || !step) return [];
+  return view.status.ends
+    .filter((e) => e.account !== home)
+    .flatMap(({ account, amount }) => {
+      const end = data.lines
+        .filter((l) => l.account === account && !l.archived && l.slot !== OVERDRAFT_INTEREST)
+        .reduce((sum, l) => {
+          const planned = plannedFor(l, view.from, data.monthLines);
+          return sum + (l.grp === 'income' ? planned : -((l.debt_id && step.debts[l.debt_id]?.paid) || planned));
+        }, amount);
+      return moveFor(home, account, end, step.overdraft.after > 0);
     });
 }

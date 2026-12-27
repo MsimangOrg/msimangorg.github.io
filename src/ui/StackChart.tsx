@@ -3,8 +3,8 @@ import { rand, randShort } from '../lib/money.ts';
 
 export interface ChartPart {
   name: string;
-  /** Which of the three validated colours: overdraft, loans, car. */
-  colour: 's1' | 's2' | 's3';
+  /** Which of the validated colours: overdraft, loans, car, your own money, growth. */
+  colour: 's1' | 's2' | 's3' | 's4' | 's5';
   amount: number;
 }
 export interface ChartColumn {
@@ -27,8 +27,19 @@ function stepFor(max: number): number {
   return 1_000_000;
 }
 
-/** What is still owed after each payday, stepping down to nothing. */
-export function DebtChart({ columns, goalAfter, goalLabel }: { columns: ChartColumn[]; goalAfter: number | null; goalLabel: string }) {
+/** Columns made of parts on top of each other, from left to right in time. */
+export function StackChart({ columns, label, total, nothing, named, line }: {
+  columns: ChartColumn[];
+  /** What it shows, for someone who cannot see it. */
+  label: string;
+  /** What all parts of a column are together, and what to say when there is nothing. */
+  total: string;
+  nothing: string;
+  /** Which columns have their total written on top. */
+  named: (index: number, sum: number) => boolean;
+  /** A dashed line after one of the columns. */
+  line?: { after: number; label: string } | null;
+}) {
   const box = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(335);
   const [on, setOn] = useState<number | null>(null);
@@ -46,21 +57,21 @@ export function DebtChart({ columns, goalAfter, goalLabel }: { columns: ChartCol
   const band = (width - LEFT) / columns.length;
   const bar = Math.min(24, Math.max(6, band - 4));
   const every = Math.ceil(30 / band);
-  const goalX = goalAfter === null ? null : LEFT + band * (goalAfter + 1);
+  const lineX = line ? LEFT + band * (line.after + 1) : 0;
 
   return (
     <div className="chart" ref={box} onPointerLeave={() => setOn(null)}>
-      <svg height={HEIGHT} viewBox={`0 0 ${width} ${HEIGHT}`} role="group" aria-label="What is still owed after each payday">
+      <svg height={HEIGHT} viewBox={`0 0 ${width} ${HEIGHT}`} role="group" aria-label={label}>
         {Array.from({ length: Math.round(top / step) + 1 }, (_, i) => i * step).map((n) => (
           <g key={n}>
             <line x1={LEFT} x2={width} y1={y(n)} y2={y(n)} className={n === 0 ? 'base' : 'grid'} />
             <text x={LEFT - 8} y={y(n) + 4} textAnchor="end">{randShort(n)}</text>
           </g>
         ))}
-        {goalX !== null && (
+        {line && (
           <g>
-            <line x1={goalX} x2={goalX} y1={TOP - 8} y2={HEIGHT - BOTTOM} stroke="var(--ink)" strokeDasharray="4 4" />
-            <text className="goal" x={goalX - 6} y={TOP - 14} textAnchor="end">{goalLabel}</text>
+            <line x1={lineX} x2={lineX} y1={TOP - 8} y2={HEIGHT - BOTTOM} stroke="var(--ink)" strokeDasharray="4 4" />
+            <text className="goal" x={lineX - 6} y={TOP - 14} textAnchor="end">{line.label}</text>
           </g>
         )}
         {columns.map((c, i) => {
@@ -73,7 +84,7 @@ export function DebtChart({ columns, goalAfter, goalLabel }: { columns: ChartCol
               className={on === i ? 'column on' : 'column'}
               tabIndex={0}
               role="img"
-              aria-label={`${c.title}: ${totals[i] > 0 ? parts.map((p) => `${p.name} ${rand(p.amount)}`).join(', ') : 'nothing owed'}`}
+              aria-label={`${c.title}: ${totals[i] > 0 ? parts.map((p) => `${p.name} ${rand(p.amount)}`).join(', ') : nothing}`}
               onPointerEnter={() => setOn(i)}
               onPointerDown={() => setOn(i)}
               onFocus={() => setOn(i)}
@@ -97,7 +108,7 @@ export function DebtChart({ columns, goalAfter, goalLabel }: { columns: ChartCol
                   />
                 );
               })}
-              {(i === 0 || totals[i] === 0) && <text className="goal" x={middle} y={y(totals[i]) - 7} textAnchor="middle">{randShort(totals[i])}</text>}
+              {named(i, totals[i]) && <text className="goal" x={Math.min(middle, width - 20)} y={y(totals[i]) - 7} textAnchor="middle">{randShort(totals[i])}</text>}
               {i % every === 0 && <text x={middle} y={HEIGHT - 7} textAnchor="middle">{c.label}</text>}
             </g>
           );
@@ -109,7 +120,7 @@ export function DebtChart({ columns, goalAfter, goalLabel }: { columns: ChartCol
           {[...columns[on].parts].reverse().filter((p) => p.amount > 0).map((p) => (
             <div key={p.name}><span><i style={{ background: `var(--${p.colour})` }} />{p.name}</span><b className="num">{rand(p.amount)}</b></div>
           ))}
-          <div><span>Still owed</span><b className="num">{rand(totals[on])}</b></div>
+          <div><span>{total}</span><b className="num">{rand(totals[on])}</b></div>
         </div>
       )}
     </div>

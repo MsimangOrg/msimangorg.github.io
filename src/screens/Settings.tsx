@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useStore } from '../data/store.tsx';
-import { addMonths, dayOf, fullDate, longDate, payMonthOf, timeOf, today as todayNow } from '../lib/dates.ts';
-import { lineName, listOf, ownerOf } from '../lib/labels.ts';
+import { dayOf, longDate, timeOf, today as todayNow } from '../lib/dates.ts';
+import { accountName, lineName, listOf } from '../lib/labels.ts';
 import { notJoined } from '../lib/month.ts';
 import { EXCEL, spreadsheet } from '../lib/spreadsheet.ts';
 import type { Data, FamilyCode } from '../lib/types.ts';
@@ -10,7 +10,7 @@ import { useLock } from '../ui/Lock.tsx';
 import { OwnPassword, useStep } from '../ui/saving.tsx';
 
 export function Settings() {
-  const { data, me, today, apply, say, backend } = useStore();
+  const { data, me, apply, say, backend } = useStore();
   const lock = useLock();
   /** The code that was made here, and what was known before that. */
   const [made, setMade] = useState<{ code: string; before: Data } | null>(null);
@@ -18,8 +18,8 @@ export function Settings() {
   const [busy, setBusy] = useState(false);
   const [name, setName] = useState(data.household.name);
   const waiting = notJoined(data);
-  const them = listOf(waiting.map(ownerOf));
-  /** Until both of you are in, a code is for joining. After that it is for a new password. */
+  const them = listOf(waiting.map((a) => `the ${accountName(a)}`));
+  /** Until both accounts are in, a code is for joining. After that it is for a new password. */
   const joining = waiting.length > 0;
   const { familyCode } = data.safety;
   // Used or taken back since? Then there is nothing left to send.
@@ -55,13 +55,6 @@ export function Settings() {
     setBusy(false);
   };
 
-  const paydays = Array.from({ length: 36 }, (_, i) => addMonths(payMonthOf(today), i + 1));
-  const goal = (key: 'loans_by' | 'car_by') => (
-    <select value={data.household[key]} onChange={(e) => void apply({ do: 'save-household', patch: { [key]: e.target.value } }, 'Goal changed.')}>
-      {[...new Set([data.household[key], ...paydays])].sort().map((p) => <option key={p} value={p}>{fullDate(p)}</option>)}
-    </select>
-  );
-
   return (
     <>
       <header className="band title-band">
@@ -77,27 +70,27 @@ export function Settings() {
           </ul>
         </section>
         <section className="section">
-          <header><h2>The two of you</h2></header>
+          <header><h2>Logins</h2></header>
           <ul className="rows">
             {data.members.map((m) => (
-              <li key={m.user_id} className="row"><span className="grow name">{m.name}</span><span className="soft">{m.account}</span></li>
+              <li key={m.user_id} className="row"><span className="grow name">{accountName(m.account)}</span><span className="soft">{m.user_id === me.user_id ? 'You are using this one' : 'Joined'}</span></li>
             ))}
             {waiting.map((a) => (
-              <li key={a} className="row"><span className="grow"><span className="name">{ownerOf(a)}</span><span className="sub">Not joined yet</span></span><span className="soft">{a}</span></li>
+              <li key={a} className="row"><span className="grow name">{accountName(a)}</span><span className="warn">Not joined yet</span></li>
             ))}
           </ul>
           {code ? (
             <div className="notice">
               <div className="grow">
                 <p className="code">{code}</p>
-                <p className="soft">Works once, within 24 hours. {joining ? `Send it to ${them} to join.` : 'Whoever forgot the password opens the link and chooses a new one. That also takes their sign-in code off.'} Send it to nobody else.</p>
+                <p className="soft">Works once, within 24 hours. {joining ? `Send it to whoever joins with ${them}.` : 'Whoever forgot the password opens the link and chooses a new one. That also takes their sign-in code off.'} Send it to nobody else.</p>
                 <div className="actions"><TakeBack /><button className="button" onClick={() => void send()}>Send the link</button></div>
               </div>
             </div>
           ) : (
             <>
               <p className="soft" style={{ marginTop: 10 }}>
-                {joining ? `${them} joins with a family code.` : 'Forgot a password, or lost a phone? With a family code that person can get in again.'}
+                {joining ? `To let ${them} in, make a family code.` : 'Forgot a password, or lost a phone? With a family code that login works again.'}
                 {familyCode && ` There is one that still works, until ${codeUntil(familyCode)}.`}
               </p>
               <div className="actions">{familyCode && <TakeBack />}<button className="button quiet" onClick={() => setMaking(true)}>Make a {familyCode ? 'new' : 'family'} code</button></div>
@@ -106,9 +99,6 @@ export function Settings() {
         </section>
 
         <section className="section">
-          <header><h2>Your goals</h2></header>
-          <Field label="Overdraft and loans gone by">{goal('loans_by')}</Field>
-          <Field label="Car paid off by">{goal('car_by')}</Field>
           <Field label="Name of this budget">
             <input value={name} maxLength={60} onChange={(e) => setName(e.target.value)} onBlur={() => name.trim() && name.trim() !== data.household.name && void apply({ do: 'save-household', patch: { name: name.trim() } }, 'Name changed.')} />
           </Field>
@@ -149,7 +139,10 @@ export function Settings() {
 
 /* ---------- family codes ---------- */
 
-export const madeBy = ({ by }: FamilyCode, { members }: Data): string => members.find((m) => m.user_id === by)?.name ?? 'Someone outside the app';
+export function madeBy({ by }: FamilyCode, { members }: Data): string {
+  const member = members.find((m) => m.user_id === by);
+  return member ? `The ${accountName(member.account)}` : 'Someone outside the app';
+}
 export const codeUntil = ({ until }: FamilyCode): string => `${longDate(dayOf(until))} at ${timeOf(until)}`;
 
 function TakeBack({ onDone }: { onDone?: () => void }) {
@@ -176,16 +169,16 @@ export function FamilyCodeSheet({ code, onClose }: { code: FamilyCode; onClose: 
   const who = madeBy(code, data);
   return (
     <Sheet title="The family code" onClose={onClose}>
-      <p>{mine ? 'You' : who} made a family code that nobody has used yet. Whoever has it can choose a new password for one of you, until {codeUntil(code)}.</p>
+      <p>{mine ? 'You' : who} made a family code that nobody has used yet. Whoever has it can choose a new password for one of the two logins, until {codeUntil(code)}.</p>
       <p className="soft" style={{ marginTop: 10 }}>
-        {mine ? 'Did you not make one? Then someone else knows your password: take the code back, and change your password under Security.' : `Do you know nothing about it? Ask ${who}, or take it back to be sure.`}
+        {mine ? 'Did you not make one? Then someone else knows your password: take the code back, and change your password under Security.' : 'Do you know nothing about it? Ask each other, or take it back to be sure.'}
       </p>
       <div className="actions"><TakeBack onDone={onClose} /><button className="button" onClick={onClose}>It is fine</button></div>
     </Sheet>
   );
 }
 
-/** `joining` is who still has to join, or empty when both of you are in. */
+/** `joining` is the account that still has to join, or empty when both are in. */
 function MakeCodeSheet({ joining, onMade, onClose }: { joining: string; onMade: (code: string) => void; onClose: () => void }) {
   const { data, backend, reload } = useStore();
   const [password, setPassword] = useState('');
@@ -197,7 +190,7 @@ function MakeCodeSheet({ joining, onMade, onClose }: { joining: string; onMade: 
   return (
     <Sheet title="Make a family code" onClose={onClose}>
       <form onSubmit={onSubmit}>
-        <p className="soft">{joining ? `It lets ${joining} into this budget` : 'It lets one of you choose a new password'}, so first the app makes sure that it is you.{data.safety.familyCode && ' The one that works now stops working.'}</p>
+        <p className="soft">{joining ? `It lets ${joining} into this budget` : 'It gives one of the two logins a new password'}, so first the app makes sure that it is you.{data.safety.familyCode && ' The one that works now stops working.'}</p>
         <OwnPassword value={password} onChange={setPassword} first />
         {wrong}
         <div className="actions"><button className="button" disabled={busy}>{busy ? 'One moment…' : 'Make the code'}</button></div>

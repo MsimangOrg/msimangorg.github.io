@@ -7,8 +7,8 @@ export function demoData(): Data {
   const start = payMonthOf(now);
   type Short = [Group, string, string, number, string, Track, number | null, number | null, string?, string?];
   const rows: Short[] = [
-    ['income', 'salary', 'Hubby’s salary', 24000, 'FNB', 'bill', 25, 24000],
-    ['income', 'salary', 'Wifey’s salary', 16500, 'Capitec', 'bill', 24, 16500],
+    ['income', 'salary', 'FNB salary', 24000, 'FNB', 'bill', 25, 24000],
+    ['income', 'salary', 'Capitec salary', 16500, 'Capitec', 'bill', 24, 16500],
     ['income', 'extra', 'Extra income', 0, 'FNB', 'spend', null, 0],
     ['home', 'rent', 'Rent', 8500, 'FNB', 'bill', 26, 8500],
     ['home', 'power', 'Water and electricity', 1100, 'FNB', 'bill', 1, 1300],
@@ -34,7 +34,7 @@ export function demoData(): Data {
     ['passthrough', 'transfer', 'Between our accounts', 0, 'FNB', 'spend', null, null],
   ];
   const lines = rows.map(([grp, slot, name, amount, account, track, due_day, last_actual, note = '', debt_id = null], i): Line => ({
-    id: `line-${i}`, grp, slot, name, amount, account, track, due_day, note, last_actual, debt_id, sort: i * 10, archived: false,
+    id: `line-${i}`, grp, slot, name, amount, account, track, due_day, note, last_actual, debt_id, investment_id: slot === 'goalsave' ? 'save' : null, sort: i * 10, archived: false,
   }));
   const id = (name: string, account?: string) => lines.find((l) => l.name === name && (!account || l.account === account))!.id;
   let n = 0;
@@ -45,8 +45,8 @@ export function demoData(): Data {
   const txns = [
     ...pay(-30, 'Capitec', -640, 'Sample Grocer', id('Groceries'), true),
     ...pay(-12, 'Capitec', -210, 'Corner Pharmacy', id('Medical and pharmacy'), true),
-    ...pay(0, 'FNB', 24000, 'Payroll', id('Hubby’s salary')),
-    ...pay(0, 'Capitec', 16500, 'Salary transfer', id('Wifey’s salary')),
+    ...pay(0, 'FNB', 24000, 'Payroll', id('FNB salary')),
+    ...pay(0, 'Capitec', 16500, 'Salary transfer', id('Capitec salary')),
     ...pay(0, 'FNB', -8500, 'Rent', id('Rent')),
     ...pay(0, 'Capitec', -820.45, 'Sample Grocer', id('Groceries')),
     ...pay(1, 'Capitec', -700, 'Fuel Stop', id('Fuel and car care')),
@@ -54,19 +54,27 @@ export function demoData(): Data {
     ...pay(1, 'Capitec', -320, 'Someone Sample', null),
   ];
   return {
-    household: { id: 'home', name: 'Sample family', loans_by: '2027-07-25', car_by: '2027-12-25', plan_from: start },
+    household: { id: 'home', name: 'Sample family', overdraft_by: addMonths(start, 6), loans_by: addMonths(start, 7), car_by: addMonths(start, 9), plan_from: start },
     members: [{ user_id: 'me', name: 'Hubby', account: 'FNB' }, { user_id: 'you', name: 'Wifey', account: 'Capitec' }],
     lines,
     monthLines: [{ line_id: id('New glasses'), month: addMonths(start, 1), amount: 1800 }],
     txns,
     balances: [
-      { id: 'b1', account: 'FNB', on_date: addDays(start, -1), amount: -28400, source: 'statement', created_at: `${addDays(start, -1)}T10:00:00.000Z` },
+      { id: 'b1', account: 'FNB', on_date: addDays(start, -1), amount: -46400, source: 'statement', created_at: `${addDays(start, -1)}T10:00:00.000Z` },
       { id: 'b2', account: 'Capitec', on_date: addDays(start, -1), amount: 640, source: 'statement', created_at: `${addDays(start, -1)}T10:00:00.000Z` },
     ],
     debts: [
-      { id: 'od', kind: 'overdraft', name: 'Overdraft', balance: null, balance_on: null, rate: 0.21, fee: 0, account: 'FNB', credit_limit: 40000, note: '', sort: 1 },
-      { id: 'loan', kind: 'loan', name: 'Personal loan', balance: 12000, balance_on: addDays(start, -1), rate: 0.24, fee: 0, account: 'Capitec', credit_limit: null, note: '', sort: 2 },
-      { id: 'car', kind: 'car', name: 'Car', balance: 41000, balance_on: addDays(start, -1), rate: 0.14, fee: 69, account: 'FNB', credit_limit: null, note: '', sort: 3 },
+      { id: 'od', kind: 'overdraft', name: 'Overdraft', balance: null, balance_on: null, rate: 0.21, fee: 0, extra: null, account: 'FNB', credit_limit: 50000, began: 60000, note: '', sort: 1 },
+      { id: 'loan', kind: 'loan', name: 'Personal loan', balance: 12000, balance_on: addDays(start, -1), rate: 0.24, fee: 0, extra: null, account: 'Capitec', credit_limit: null, began: 15000, note: '', sort: 2 },
+      { id: 'car', kind: 'car', name: 'Car', balance: 41000, balance_on: addDays(start, -1), rate: 0.14, fee: 69, extra: 400, account: 'FNB', credit_limit: null, began: 60000, note: '', sort: 3 },
+    ],
+    investments: [
+      { id: 'save', name: 'GoalSave', place: 'Sample Bank', goal: 24000, goal_by: addMonths(start, 12), growth: 0.05, later: 0, sort: 1, archived: false },
+      { id: 'fund', name: 'Unit trust', place: 'Sample Investments', goal: null, goal_by: null, growth: 0.08, later: 4000, sort: 2, archived: false },
+    ],
+    investmentValues: [
+      { id: 'v1', investment_id: 'fund', on_date: addDays(start, -20), amount: 1850, created_at: `${addDays(start, -20)}T10:00:00.000Z` },
+      { id: 'v2', investment_id: 'save', on_date: addDays(start, -1), amount: 2300, created_at: `${addDays(start, -1)}T10:00:00.000Z` },
     ],
     rules: [{ id: 'r1', pattern: 'sample grocer', line_id: id('Groceries') }],
     safety: {

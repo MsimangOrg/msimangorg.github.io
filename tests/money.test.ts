@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { addMonths, daysBetween, goodDate, isRealDate, lastDay, monthRange, payMonthOf, weekday } from '../src/lib/dates.ts';
-import { parseMoney, rand, randCents } from '../src/lib/money.ts';
+import { parseMoney, rand, randCents, randShort } from '../src/lib/money.ts';
 
 describe('money', () => {
   it('reads amounts the way people type them', () => {
@@ -23,6 +23,7 @@ describe('money', () => {
     expect(rand(-0.2)).toBe('R0');
     expect(randCents(1234.56)).toBe('R1,234.56');
     expect(randCents(7250)).toBe('R7,250');
+    expect([0, 640, 2500, 12500, 65900, 200000, 999999, 1013400, 1250000].map(randShort)).toEqual(['R0', 'R640', 'R2.5k', 'R12.5k', 'R65.9k', 'R200k', 'R1m', 'R1.01m', 'R1.25m']);
   });
 });
 

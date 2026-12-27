@@ -1,4 +1,4 @@
-import type { Balance, Data, Debt, Line, Txn } from '../src/lib/types.ts';
+import type { Balance, Data, Debt, Investment, InvestmentValue, Line, Txn } from '../src/lib/types.ts';
 
 /* A made-up household. None of these figures belong to a real person. */
 
@@ -9,6 +9,7 @@ export const line = (over: Partial<Line> & Pick<Line, 'id' | 'grp' | 'slot' | 'a
   note: '',
   last_actual: null,
   debt_id: null,
+  investment_id: null,
   sort: 0,
   archived: false,
   ...over,
@@ -20,14 +21,36 @@ export const debt = (over: Partial<Debt> & Pick<Debt, 'id' | 'kind'>): Debt => (
   balance_on: null,
   rate: 0,
   fee: 0,
+  extra: null,
   account: 'FNB',
   credit_limit: null,
+  began: null,
   note: '',
   sort: 0,
   ...over,
 });
 
+export const investment = (over: Partial<Investment> & Pick<Investment, 'id'>): Investment => ({
+  name: over.id,
+  place: '',
+  goal: null,
+  goal_by: null,
+  growth: 0,
+  later: 0,
+  sort: 0,
+  archived: false,
+  ...over,
+});
+
 let n = 0;
+export const worth = (investment_id: string, on_date: string, amount: number, created_at = `${on_date}T08:00:00Z`): InvestmentValue => ({
+  id: `v${++n}`,
+  investment_id,
+  on_date,
+  amount,
+  created_at,
+});
+
 export const txn = (account: string, on_date: string, amount: number, line_id: string | null = null, over: Partial<Txn> = {}): Txn => ({
   id: `t${++n}`,
   account,
@@ -54,7 +77,7 @@ export const balance = (account: string, on_date: string, amount: number, create
 
 export function sampleData(over: Partial<Data> = {}): Data {
   return {
-    household: { id: 'h', name: 'Sample', loans_by: '2027-07-25', car_by: '2027-12-25', plan_from: '2026-12-25' },
+    household: { id: 'h', name: 'Sample', overdraft_by: '2027-07-25', loans_by: '2027-07-25', car_by: '2027-12-25', plan_from: '2026-12-25' },
     members: [],
     lines: [
       line({ id: 'pay1', grp: 'income', slot: 'salary', amount: 20000, account: 'FNB', due_day: 25 }),
@@ -76,6 +99,8 @@ export function sampleData(over: Partial<Data> = {}): Data {
       debt({ id: 'loan', kind: 'loan', rate: 0.24, balance: 9000, balance_on: '2027-01-25', account: 'Capitec', sort: 1 }),
       debt({ id: 'car', kind: 'car', rate: 0.12, fee: 50, balance: 40000, balance_on: '2027-01-25', sort: 2 }),
     ],
+    investments: [],
+    investmentValues: [],
     rules: [],
     safety: { devices: [], codes: [], familyCode: null },
     ...over,

@@ -80,4 +80,11 @@ export function addMonths(month: string, n: number): string {
 
 export const nextMonth = (month: string): string => addMonths(month, 1);
 export const lastDay = (month: string): string => addDays(nextMonth(month), -1);
+/** Paydays to choose a goal from: every one for three years, then two a year for twelve more. */
+export function goalDates(today: string, chosen: string): string[] {
+  const first = nextMonth(payMonthOf(today));
+  const soon = Array.from({ length: 36 }, (_, i) => addMonths(first, i));
+  const far = Array.from({ length: 12 * 12 }, (_, i) => addMonths(first, 36 + i)).filter((d) => parts(d).m % 6 === 0);
+  return [...new Set([...soon, ...far, ...(chosen ? [chosen] : [])])].sort();
+}
 export const monthRange = (month: string): string => `${shortDate(month)} to ${shortDate(lastDay(month))}`;

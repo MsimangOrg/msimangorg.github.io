@@ -1,6 +1,6 @@
 import { nextMonth } from '../lib/dates.ts';
 import { overrideFor } from '../lib/plan.ts';
-import type { Balance, Data, Debt, Household, Line, MonthLine, Rule, Txn } from '../lib/types.ts';
+import type { Balance, Data, Debt, Household, Investment, InvestmentValue, Line, MonthLine, Rule, Txn } from '../lib/types.ts';
 
 /** An amount for one pay month. Null takes the line back to its normal amount. */
 export type MonthAmount = Omit<MonthLine, 'amount'> & { amount: number | null };
@@ -14,9 +14,11 @@ export type Change =
   | { do: 'save-line'; line: Line }
   | { do: 'set-months'; rows: MonthAmount[] }
   | { do: 'save-debt'; debt: Debt }
+  | { do: 'save-investment'; investment: Investment }
+  | { do: 'add-values'; rows: InvestmentValue[] }
   | { do: 'add-rules'; rules: Rule[] }
   | { do: 'remove-rule'; id: string }
-  | { do: 'save-household'; patch: Partial<Pick<Household, 'name' | 'loans_by' | 'car_by'>> };
+  | { do: 'save-household'; patch: Partial<Pick<Household, 'name' | 'overdraft_by' | 'loans_by' | 'car_by'>> };
 
 export const placeOf = (m: Pick<MonthLine, 'line_id' | 'month'>): string => `${m.line_id} ${m.month}`;
 
@@ -46,6 +48,10 @@ export function applyChange(data: Data, c: Change): Data {
     }
     case 'save-debt':
       return { ...data, debts: swap(data.debts, c.debt).sort((a, b) => a.sort - b.sort) };
+    case 'save-investment':
+      return { ...data, investments: swap(data.investments, c.investment).sort((a, b) => a.sort - b.sort) };
+    case 'add-values':
+      return { ...data, investmentValues: [...data.investmentValues, ...c.rows] };
     case 'add-rules':
       return { ...data, rules: [...data.rules.filter((r) => !c.rules.some((n) => n.pattern === r.pattern)), ...c.rules] };
     case 'remove-rule':
@@ -64,16 +70,16 @@ export const loanNow = (debt: Debt, owed: number, today: string): Change => ({ d
 
 /**
  * A new normal amount from one pay month on. Months before it keep the amount they had,
- * so looking back still shows the budget as it was.
+ * so looking back still shows the budget as it was. A new line starts in that month.
  */
 export function everyMonthFrom(data: Data, line: Line, month: string): Change[] {
-  const old = data.lines.find((l) => l.id === line.id);
+  const before = data.lines.find((l) => l.id === line.id)?.amount ?? 0;
   const rows: MonthAmount[] = [];
-  if (old && old.amount !== line.amount) {
+  if (before !== line.amount) {
     for (let m = data.household.plan_from; m < month; m = nextMonth(m)) {
-      if (!overrideFor(old, m, data.monthLines)) rows.push({ line_id: line.id, month: m, amount: old.amount });
+      if (!overrideFor(line, m, data.monthLines)) rows.push({ line_id: line.id, month: m, amount: before });
     }
   }
   if (overrideFor(line, month, data.monthLines)) rows.push({ line_id: line.id, month, amount: null });
-  return [...(rows.length ? [{ do: 'set-months' as const, rows }] : []), { do: 'save-line', line }];
+  return [{ do: 'save-line', line }, ...(rows.length ? [{ do: 'set-months' as const, rows }] : [])];
 }

@@ -4,10 +4,10 @@ import { itWasMe, toAskAbout } from '../data/known.ts';
 import { leftOpen, onceCosts, settleOpen, type OnceCost } from '../data/once.ts';
 import { useStore } from '../data/store.tsx';
 import { daysBetween, fullDate, longDate, shortDate } from '../lib/dates.ts';
-import { daysAgo, dueDate, lineName, listOf, oldWords, plural } from '../lib/labels.ts';
+import { accountName, daysAgo, dueDate, lineName, listOf, oldWords, plural } from '../lib/labels.ts';
 import { rand, randCents } from '../lib/money.ts';
-import { accountsOf, balanceNow, isDaily, notJoined, statementsDue, type LineStatus } from '../lib/month.ts';
-import { limitStep, loansDone, moneyMoves, outlook, type Move, type Outlook } from '../lib/outlook.ts';
+import { accountsOf, isDaily, leftToUse, limitOf, notJoined, statementsDue, type LineStatus } from '../lib/month.ts';
+import { limitStep, moneyMoves, outlook, type Move, type Outlook } from '../lib/outlook.ts';
 import { deviceName } from '../lib/safety.ts';
 import type { Data, Debt, Device, FamilyCode, Txn } from '../lib/types.ts';
 import { BalanceSheet } from '../ui/balance.tsx';
@@ -52,15 +52,17 @@ export function Now() {
           <strong className="hero">{rand(daily.safe)}</strong>
           <p className="hero-more">
             About <b>{rand(daily.perDay)} a day</b> until {longDate(status.end)}.
-            {status.behind > 100 && ` ${rand(Math.min(status.behind, daily.left))} is held back because the month is behind plan.`}
+            {daily.held >= 50 && ` ${rand(daily.held)} more is held back, because ${status.over > status.behind ? 'the overdraft limit would not cover it' : 'the month is behind plan'}.`}
           </p>
           <div className="accounts">
             {accountsOf(data).map((account) => {
-              const now = balanceNow(data, account);
+              const left = leftToUse(data, account);
               return (
                 <button key={account} className="account" onClick={() => setOpen({ is: 'balance', account })}>
-                  <span>{account}{now && `, ${daysAgo(now.from.on_date, today)}`}</span>
-                  <strong className="num">{now ? rand(now.amount) : 'Add balance'}</strong>
+                  <span>{accountName(account)}</span>
+                  <strong className="num">{left ? rand(left.amount) : 'Add balance'}</strong>
+                  {left && <span>{left.amount < 0 ? 'over the limit' : 'left to use'}, {daysAgo(left.from.on_date, today)}</span>}
+                  {left?.overdraft && <small>{rand(left.overdraft.used)} of the {rand(left.overdraft.limit)} overdraft is used</small>}
                 </button>
               );
             })}
@@ -127,6 +129,15 @@ function todosFor(data: Data, view: Outlook, today: string): Todo[] {
       open: { is: 'balance', account },
     });
   }
+  // When only a gap or overspending does it, what is held back of the food money makes up for it.
+  if (status.over >= 50 && !view.old.length && (status.over > status.behind || status.over > status.daily.left)) {
+    todos.push({
+      key: 'over', icon: 'warn', warn: true,
+      title: `The budget needs ${rand(status.over)} more than there is`,
+      more: `The overdraft limit stops it before ${longDate(view.from)}. Lower what can wait.`,
+      href: '#/budget?show=now',
+    });
+  }
   // What to move and which limit to ask for are only right with balances that are.
   for (const move of view.old.length ? [] : moneyMoves(data, view)) {
     todos.push({
@@ -186,7 +197,7 @@ function safetyTodos(data: Data, me: string, today: string, lock: ReturnType<typ
     key: device.id,
     icon: 'warn',
     warn: true,
-    title: device.stopped ? 'Someone typed your password. Was it you?' : 'New sign-in with your name. Was it you?',
+    title: device.stopped ? 'Someone typed your password. Was it you?' : 'New sign-in with your login. Was it you?',
     more: `${deviceName(device.device)}, ${whenUsed(device, today)}`,
     open: { is: 'stranger', device },
   }));
@@ -198,7 +209,7 @@ function safetyTodos(data: Data, me: string, today: string, lock: ReturnType<typ
       icon: 'key',
       warn: familyCode.by !== me,
       title: familyCode.by === me ? 'Your family code still works' : `${madeBy(familyCode, data)} made a family code`,
-      more: `Until ${codeUntil(familyCode)} it can give one of you a new password.`,
+      more: `Until ${codeUntil(familyCode)} it can give one of the two logins a new password.`,
       open: { is: 'family-code', code: familyCode },
     });
   }
@@ -257,7 +268,7 @@ function StrangerSheet({ device, onNotMe, onClose }: { device: Device; onNotMe: 
     <Sheet title="Was this you?" onClose={onClose}>
       <p>
         <b>{deviceName(device.device)}</b>, {whenUsed(device, today)}.{' '}
-        {device.stopped ? 'Your password was right, but nobody typed your sign-in code. So that device did not get in.' : 'It signed in with your name and password, and it can see the budget.'}
+        {device.stopped ? 'Your password was right, but nobody typed your sign-in code. So that device did not get in.' : 'It signed in with your login and password, and it can see the budget.'}
       </p>
       <p className="soft" style={{ marginTop: 10 }}>If it was not you, that device is signed out at once, and then you choose a new password.</p>
       <div className="actions">
@@ -409,32 +420,44 @@ function Bills({ view, onOpen }: { view: Outlook; onOpen: (o: Open) => void }) {
 
 /* ---------- where the month is heading ---------- */
 
-const overdrawn = (n: number) => (n >= 0.5 ? `${rand(n)} overdrawn` : `${rand(-n)} in credit`);
-
 function MonthEnd({ view, onOpen }: { view: Outlook; onOpen: (o: Open) => void }) {
   const { data } = useStore();
-  const { status, plan, input } = view;
-  if (status.landing === null || status.position === null) {
+  const { status, plan } = view;
+  const { sum } = status;
+  if (!sum) {
     return (
       <section className="section">
-        <header><h2>Where this month is heading</h2></header>
-        <p className="soft">Add both bank balances and the app works out where you will be on {longDate(status.end)}.</p>
+        <header><h2>Until {longDate(status.end)}</h2></header>
+        <p className="soft">Add both bank balances and the app works out what will be left on {longDate(status.end)}.</p>
       </section>
     );
   }
   const noSalary = status.lines.filter((s) => s.line.slot === 'salary').every((s) => s.planned === 0);
   const better = -status.behind;
-  const done = plan && input ? loansDone(plan, input) : null;
   const saving = data.lines.find((l) => l.slot === 'goalsave' && !l.archived);
   const giving = data.lines.find((l) => l.slot === 'family' && !l.archived);
+  const steps: [string, number][] = [
+    ['Still coming in', sum.toCome],
+    ['Bills still to pay', -sum.bills],
+    ['Food, transport and daily costs', -sum.daily],
+    ['Giving, wants and the rest', -sum.other],
+  ];
   return (
     <section className="section">
-      <header><h2>On {longDate(status.end)}</h2></header>
-      <p className="lead">Both accounts together should be {overdrawn(status.landing)}.</p>
+      <header><h2>Until {longDate(status.end)}</h2></header>
       <p className="soft">
-        Today that is {overdrawn(-status.position)}.
+        What both accounts can still pay, and what happens to it.
         {noSalary && ' No salary comes in before then, because the last ones were paid early.'}
       </p>
+      <table className="sum">
+        <tbody>
+          <tr><th scope="row">Left to use now</th><td>{rand(sum.now)}</td></tr>
+          {steps.filter(([, amount]) => Math.abs(amount) >= 0.5).map(([name, amount]) => (
+            <tr key={name}><th scope="row">{name}</th><td>{amount > 0 ? '+' : ''}{rand(amount)}</td></tr>
+          ))}
+        </tbody>
+        <tfoot><tr><th scope="row">Left to use on {longDate(status.end)}</th><td><strong className={sum.end < 0 ? 'bad' : undefined}>{rand(sum.end)}</strong></td></tr></tfoot>
+      </table>
       {view.old.length > 0 ? (
         <p className="state warn" style={{ marginTop: 10 }}><Icon name="warn" size={20} /><span>Worked out with {oldWords(view.old)}, so this may be off.</span></p>
       ) : Math.abs(status.behind) < 100 ? (
@@ -454,20 +477,21 @@ function MonthEnd({ view, onOpen }: { view: Outlook; onOpen: (o: Open) => void }
         </div>
       )}
       <ul className="rows" style={{ marginTop: 10 }}>
-        {status.ends.map((e) => (
-          <li key={e.account} className="row">
-            <span className="grow name">{e.account} on {shortDate(status.end)}</span>
-            <span className="amount num">{rand(e.amount)}</span>
-          </li>
-        ))}
-        {plan && (
+        {status.ends.map(({ account, amount }) => {
+          const left = amount + limitOf(data, account);
+          return (
+            <li key={account} className="row">
+              <span className="grow name">{accountName(account)} on {shortDate(status.end)}</span>
+              <span className="amount num">{rand(Math.abs(left))}<span className="sub">{left < -0.5 ? 'short' : 'left to use'}</span></span>
+            </li>
+          );
+        })}
+        {plan && !view.unknown.length && (
           <li>
             <a className="row" href="#/loans">
-              <span className="grow">
-                <span className="name">{done && !view.unknown.length ? 'All loans gone' : 'Overdraft closed'}</span>
-                <span className="sub">See the plan, month by month</span>
-              </span>
-              <span className="amount">{(view.unknown.length ? plan.overdraftClosed : done) ? fullDate((view.unknown.length ? plan.overdraftClosed : done)!) : 'Not yet in sight'}</span>
+              <span className="grow"><span className="name">Every debt gone</span><span className="sub">See the plan, payday by payday</span></span>
+              <span className="amount">{plan.allClosed ? fullDate(plan.allClosed) : 'Not yet in sight'}</span>
+              <Icon name="next" size={20} />
             </a>
           </li>
         )}

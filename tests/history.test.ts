@@ -3,7 +3,7 @@ import { applyChange, type Change } from '../src/data/changes.ts';
 import { changesBetween, putBack } from '../src/data/demo.ts';
 import { entriesFrom, type HistoryRow } from '../src/lib/history.ts';
 import type { Data } from '../src/lib/types.ts';
-import { balance, line, sampleData, txn } from './sample.ts';
+import { balance, investment, line, sampleData, txn, worth } from './sample.ts';
 
 const DAY = '2027-01-28';
 /** Keeps the same history as the database does: one row for each thing that changed, the newest first. */
@@ -55,7 +55,7 @@ describe('the words in the history', () => {
     expect(f.entries().map((e) => e.facts.join(' | '))).toEqual([
       'Removed Corner shop, R205 from Capitec',
       '\u201ccorner\u2026\u201d goes to food by itself',
-      'Goals and name: 25 July 2027 for the loans is now 25 August 2027 for the loans',
+      'Goal for the loans: 25 July 2027 is now 25 August 2027',
       'loan: R9,000 owed is now R8,000 owed, 24% interest is now 25.5% interest',
       'od: no limit is now a limit of R39,000',
       'food, month of 25 Feb: R5,000 is now the normal amount',
@@ -63,6 +63,37 @@ describe('the words in the history', () => {
       'food: R6,000 a month is now R5,500 a month',
       'Corner shop: R250 is now R205, food is now no category',
     ]);
+  });
+
+  it('say what happened to goals and investments', () => {
+    const f = family(sampleData());
+    const fund = investment({ id: 'fund', name: 'Unit trust', place: 'Sample Invest' });
+    f.save([{ do: 'save-investment', investment: fund }, { do: 'add-values', rows: [worth('fund', DAY, 12000)] }]);
+    f.save([{ do: 'save-investment', investment: { ...fund, goal: 50000, goal_by: '2029-01-25', growth: 0.085 } }]);
+    f.save([{ do: 'save-investment', investment: { ...fund, goal: 50000, goal_by: '2029-01-25', growth: 0.085, later: 4000 } }]);
+    f.save([{ do: 'save-line', line: { ...f.data.lines.find((l) => l.id === 'save')!, investment_id: 'fund' } }]);
+    f.save([{ do: 'save-debt', debt: { ...f.data.debts.find((d) => d.id === 'car')!, extra: 500 } }]);
+    f.save([{ do: 'save-household', patch: { overdraft_by: '2027-06-25' } }]);
+    f.save([{ do: 'add-balances', rows: [balance('FNB', DAY, -20500)] }]);
+    f.save([{ do: 'save-investment', investment: { ...f.data.investments[0], archived: true } }]);
+    expect(f.entries().map((e) => e.facts.join(' | '))).toEqual([
+      'Took Unit trust off the investments',
+      'New FNB balance: R20,500 overdrawn',
+      'Goal for the overdraft: 25 July 2027 is now 25 June 2027',
+      'car: an extra that the plan works out is now R500 extra a month',
+      'save: no investment is now Unit trust',
+      'Unit trust: R0 more a month after the debts is now R4,000 more a month after the debts',
+      'Unit trust: no goal is now a goal of R50,000, no date is now by 25 January 2029, 0% a year is now 8.5% a year',
+      'New investment: Unit trust | Unit trust: worth R12,000',
+    ]);
+  });
+
+  it('do not call it a change when a part of the app is new', () => {
+    const f = family(sampleData());
+    // This is how the database remembers a loan from before there were extras.
+    const { extra: _extra, began: _began, ...was } = f.data.debts[1];
+    const row = { id: 1, at: `${DAY}T10:00:00.000Z`, who: 'me', undo: false, tbl: 'debts', was, now: { ...f.data.debts[1], balance: 8000 } } as unknown as HistoryRow;
+    expect(entriesFrom([row], f.data)[0].facts).toEqual(['loan: R9,000 owed is now R8,000 owed']);
   });
 
   it('count when there are many', () => {
@@ -138,6 +169,19 @@ describe('undoing', () => {
     expect(f.entries()[0].can).toBe('undo');
     f.save([{ do: 'add-txns', rows: [txn('FNB', DAY, -80, 'pets')] }]);
     expect(f.entries().map((e) => e.can)).toEqual(['undo', 'changed']);
+  });
+
+  it('keeps a new investment that has a value or a budget line of its own', () => {
+    for (const later of [
+      { do: 'add-values', rows: [worth('fund', DAY, 900)] },
+      { do: 'save-line', line: { ...sampleData().lines.find((l) => l.id === 'save')!, investment_id: 'fund' } },
+    ] satisfies Change[]) {
+      const f = family(sampleData());
+      f.save([{ do: 'save-investment', investment: investment({ id: 'fund' }) }]);
+      expect(f.entries()[0].can).toBe('undo');
+      f.save([later]);
+      expect(f.entries().map((e) => e.can)).toEqual(['undo', 'changed']);
+    }
   });
 
   it('sees one save that touched the same thing twice as one change', () => {

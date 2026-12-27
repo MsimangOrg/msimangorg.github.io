@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { balanceNow, currentMonth, earlyStarts, monthFor, monthStatus, oldBalances, planInput, statementsDue, usedMost } from '../src/lib/month.ts';
+import { balanceNow, currentMonth, earlyStarts, leftToUse, monthFor, monthStatus, oldBalances, owedNow, planInput, statementsDue, usedMost } from '../src/lib/month.ts';
 import { oldWords } from '../src/lib/labels.ts';
-import { limitStep, loansDone, moneyMoves, mostLoanToday, outlook } from '../src/lib/outlook.ts';
-import { makePlan } from '../src/lib/plan.ts';
+import { firstExtra, forDebts, freeFrom, limitStep, moneyMoves, mostLoanToday, movesOnPayday, outlook, withoutExtra } from '../src/lib/outlook.ts';
+import { debtsOnTime, makePlan } from '../src/lib/plan.ts';
 import { balance, sampleData, txn } from './sample.ts';
 
 const JAN = '2027-01-25';
@@ -96,12 +96,84 @@ describe('how the month is going', () => {
   });
 });
 
+describe('what can really be used', () => {
+  const withLimit = (credit_limit: number) => {
+    const data = sampleData();
+    data.debts[0].credit_limit = credit_limit;
+    return data;
+  };
+
+  it('is the money in an account and the rest of its overdraft', () => {
+    const data = withLimit(22000);
+    expect(leftToUse(data, 'FNB')).toMatchObject({ amount: 1000, overdraft: { used: 21000, limit: 22000 } });
+    expect(leftToUse(data, 'Capitec')).toMatchObject({ amount: 1000, overdraft: null });
+    expect(leftToUse(sampleData({ balances: [] }), 'FNB')).toBeNull();
+    data.txns.push(txn('FNB', '2027-01-25', 23500, 'pay1'));
+    expect(leftToUse(data, 'FNB')).toMatchObject({ amount: 24500, overdraft: { used: 0, limit: 22000 } });
+  });
+
+  it('comes to what is left on the last day, line by line', () => {
+    const { sum, landing } = monthStatus(withLimit(22000), JAN, '2027-01-25');
+    // Rent, saving, the loan and the car, and R280 interest. Then R8,000 for food and fuel.
+    expect(sum).toEqual({ now: 2000, toCome: 30000, bills: 16280, daily: 8000, other: 0, end: 7720 });
+    expect(sum!.end).toBe(22000 - landing!);
+  });
+
+  it('holds back what the bank would not pay', () => {
+    const data = withLimit(14000);
+    const s = monthStatus(data, JAN, '2027-01-25');
+    expect(s).toMatchObject({ landing: 14280, over: 280, behind: 0, daily: { left: 8000, held: 280, safe: 7720 } });
+    expect(s.sum!.end).toBe(0);
+    // The next payday cannot start further down than the limit.
+    expect(outlook(data, '2027-01-25').input!.overdraft).toBe(14000);
+  });
+});
+
+describe('what still goes to a loan this month', () => {
+  const big = (over: Partial<(typeof base)['debts'][number]> = {}) => {
+    const data = sampleData();
+    Object.assign(data.debts[1], { balance: 38000, balance_on: '2027-01-24', ...over });
+    return data;
+  };
+  const base = sampleData();
+  const planned = outlook(big(), JAN).status.step!.debts.loan;
+  const pay = (data: ReturnType<typeof big>, amount: number) => {
+    data.txns.push(txn('Capitec', JAN, -2000, 'loanpay'), txn('Capitec', '2027-01-26', 2000 - amount, 'loanpay'));
+    return data;
+  };
+
+  it('comes off the loan before the next payday, whether it is paid already or not', () => {
+    expect(planned.extra).toBeGreaterThan(0);
+    expect(outlook(big(), JAN).input!.debts[0].balance).toBeCloseTo(planned.after, 0);
+    const half = big();
+    half.txns.push(txn('Capitec', JAN, -2000, 'loanpay'));
+    expect(outlook(half, JAN).input!.debts[0].balance).toBeCloseTo(planned.after, 0);
+    // The last part went a day later, so it saves a day less of interest.
+    const later = outlook(pay(big(), planned.paid), '2027-01-26').input!.debts[0].balance - planned.after;
+    expect(later).toBeCloseTo(((planned.paid - 2000) * 0.02) / 31, 0);
+  });
+
+  it('is not asked for twice once someone reads the new amount off', () => {
+    const data = pay(big({ balance: 38000 - planned.paid, balance_on: '2027-01-26' }), planned.paid);
+    const s = monthStatus(data, JAN, '2027-01-26');
+    expect(s.lines.find((l) => l.line.id === 'loanpay')).toMatchObject({ done: true, left: 0 });
+    expect(s.behind).toBeCloseTo(0, 0);
+    expect(owedNow(data, data.debts[1])).toBe(38000 - planned.paid);
+  });
+
+  it('may be more than planned, and that is not overspending', () => {
+    const s = monthStatus(pay(big(), planned.paid + 500), JAN, '2027-01-26');
+    expect(s.behind).toBeCloseTo(0, 1);
+    expect(s.daily.safe).toBe(8000);
+  });
+});
+
 describe('the plan that follows from this month', () => {
   it('starts from where this month is heading', () => {
     const view = outlook(sampleData(), '2027-01-28');
     expect(view.from).toBe('2027-02-25');
     expect(view.plan!.months[0].overdraft.before).toBe(14280);
-    expect(loansDone(view.plan!, view.input!)! <= '2027-07-25').toBe(true);
+    expect(debtsOnTime(view.plan!)).toBe(true);
   });
 
   it('never counts on the instalment of a loan nobody has filled in', () => {
@@ -118,15 +190,15 @@ describe('the plan that follows from this month', () => {
   it('knows how big the unknown loan may be', () => {
     const data = sampleData();
     data.debts[1].balance = null;
-    const view = outlook(data, '2027-01-28');
-    const most = mostLoanToday(data, view, data.debts[1], '2027-01-28')!;
+    const most = mostLoanToday(data, data.debts[1], '2027-01-28')!;
     const withLoan = (balance: number) => {
       const filled = structuredClone(data);
       Object.assign(filled.debts[1], { balance, balance_on: '2027-01-28' });
-      return outlook(filled, '2027-01-28').plan!.onTime;
+      return debtsOnTime(outlook(filled, '2027-01-28').plan!);
     };
-    expect(withLoan(most - 10)).toBe(true);
-    expect(withLoan(most + 60)).toBe(false);
+    expect(most).toBeGreaterThan(9000);
+    expect(withLoan(most)).toBe(true);
+    expect(withLoan(most + 5)).toBe(false);
   });
 
   it('asks for a lower limit only once the salaries are in', () => {
@@ -134,9 +206,45 @@ describe('the plan that follows from this month', () => {
     data.debts[0].credit_limit = 30000;
     expect(limitStep(data, outlook(data, '2027-01-25'))).toBeNull();
     data.txns.push(txn('FNB', '2027-01-25', 20000, 'pay1'), txn('Capitec', '2027-01-25', 10000, 'pay2'));
-    expect(limitStep(data, outlook(data, '2027-01-26'))).toMatchObject({ now: 30000, next: 15000 });
-    data.debts[0].credit_limit = 15000;
+    expect(limitStep(data, outlook(data, '2027-01-26'))).toMatchObject({ now: 30000, next: 15500, on: '2027-01-27' });
+    data.debts[0].credit_limit = 15500;
     expect(limitStep(data, outlook(data, '2027-01-26'))).toBeNull();
+  });
+
+  it('says when a debt gets something extra, and what that saves', () => {
+    const data = sampleData();
+    Object.assign(data.debts[1], { rate: 0, balance: 9000, balance_on: '2027-01-28' });
+    const { input, plan } = outlook(data, '2027-01-28');
+    // R2,000 still goes off this month, then in February, March and April, and the last R1,000 in May.
+    expect(withoutExtra(input!, 'loan')).toBe('2027-05-25');
+    expect(withoutExtra({ ...input!, instalmentFor: () => 0 }, 'loan')).toBeNull();
+    const first = firstExtra(plan!, 'car')!;
+    expect(first.month >= plan!.overdraftClosed!).toBe(true);
+    expect(plan!.months.find((m) => m.month === first.month)!.debts.car.extra).toBe(first.amount);
+  });
+
+  it('says what comes free once nothing is owed', () => {
+    const data = sampleData();
+    const view = outlook(data, '2027-01-28');
+    // R6,000 is left every month, and the instalments of R2,000 and R4,000 stop. About R58,000 is owed in February, so that takes five paydays.
+    expect(forDebts(data, '2027-02-25')).toBe(12000);
+    expect(view.plan!.allClosed).toBe('2027-06-25');
+    expect(freeFrom(data, view)).toEqual({ month: '2027-07-25', amount: 12000 });
+    data.debts[1].balance = null;
+    expect(freeFrom(data, outlook(data, '2027-01-28'))).toBeNull();
+  });
+
+  it('says what to move on the next payday', () => {
+    const data = sampleData();
+    // Capitec: 1,000 left of January, 10,000 comes in, and 6,000, 2,000 and 2,000 go out.
+    expect(movesOnPayday(data, outlook(data, '2027-01-25'))).toEqual([{ from: 'Capitec', to: 'FNB', amount: 1000, why: 'spare' }]);
+    data.debts[1].extra = 1800;
+    data.debts[1].balance = 30000;
+    data.monthLines.push({ line_id: 'loanpay', month: JAN, amount: 0 });
+    // Without the instalment of January there is 3,000, and the extra of 1,800 leaves 1,200 of it.
+    expect(movesOnPayday(data, outlook(data, '2027-01-25'))).toEqual([{ from: 'Capitec', to: 'FNB', amount: 1200, why: 'spare' }]);
+    data.lines.find((l) => l.id === 'food')!.amount = 7000;
+    expect(movesOnPayday(data, outlook(data, '2027-01-25'))).toEqual([{ from: 'FNB', to: 'Capitec', amount: 800, why: 'short' }]);
   });
 
   it('shows which account runs out first', () => {
