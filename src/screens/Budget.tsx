@@ -1,30 +1,45 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 import { POTS, onceCosts, openFrom, potName, takenFrom, type OnceCost } from '../data/once.ts';
 import { useStore } from '../data/store.tsx';
-import { addDays, addMonths, longDate, shortDate } from '../lib/dates.ts';
+import { addDays, addMonths, longDate, monthSpan, shortDate } from '../lib/dates.ts';
 import { goalsOf } from '../lib/goals.ts';
-import { GROUPS, dueDate, lineName } from '../lib/labels.ts';
+import { GROUPS, dueDate, lineName, shareWords } from '../lib/labels.ts';
 import { rand, randCents } from '../lib/money.ts';
+import { earlyStarts, neededFor, txnsIn, usedOn } from '../lib/month.ts';
 import { forDebts, freeFrom, outlook, roomFor, stepIn, type Outlook } from '../lib/outlook.ts';
-import { OVERDRAFT_INTEREST, monthTotals, overrideFor, plannedFor } from '../lib/plan.ts';
-import type { Line } from '../lib/types.ts';
+import { OVERDRAFT_INTEREST, inBudget, monthTotals, overrideFor, plannedFor, shareOf, type MonthTotals } from '../lib/plan.ts';
+import type { Group, Line } from '../lib/types.ts';
 import { aboutRoom } from '../ui/effect.tsx';
 import { LineSheet } from '../ui/forms.tsx';
+import { GroupSheet } from '../ui/GroupSheet.tsx';
+import { Icon, Meter } from '../ui/kit.tsx';
 import { MonthPicker } from '../ui/MonthPicker.tsx';
 import { OnceSheet } from '../ui/OnceSheet.tsx';
 
 /** `show` is "now" for someone who has to look at this month. */
 export function Budget({ show }: { show: string | null }) {
-  const { data, today } = useStore();
+  const { data, today, since } = useStore();
   const view = useMemo(() => outlook(data, today), [data, today]);
   // Most of the time people come here to look at a whole month, so start with the next full one if this one has no salary.
   const noIncome = monthTotals(data.lines, view.month, data.monthLines).income === 0;
   const [month, setMonth] = useState(noIncome && show !== 'now' ? view.from : view.month);
-  const [open, setOpen] = useState<Line | 'new' | null>(null);
+  const [open, setOpen] = useState<Line | null>(null);
+  const [edit, setEdit] = useState<Group | null>(null);
   const [once, setOnce] = useState<OnceCost | 'new' | null>(null);
   const totals = monthTotals(data.lines, month, data.monthLines);
   /** The once-off costs that this line gave up money for in this month. */
   const givenTo = (l: Line) => data.monthLines.filter((m) => m.month === month && m.taken?.[l.id]).flatMap((m) => data.lines.filter((c) => c.id === m.line_id && !c.archived).map((c) => `${rand(m.taken![l.id])} goes to ${c.name}`));
+  /** What really went out in a month that has begun, or came in. Null when its payments are not here. */
+  const paid = useMemo(() => {
+    if (month > view.month || neededFor(month) < since) return null;
+    const used = usedOn(txnsIn(data, month, earlyStarts(data)));
+    return (grp: Group) => data.lines.reduce((sum, l) => sum + (l.grp === grp ? used.get(l.id) ?? 0 : 0), 0);
+  }, [data, month, view.month, since]);
+  const paidWords = (grp: Group): string => {
+    if (!paid) return '';
+    const amount = Math.max(0, grp === 'income' ? paid(grp) : -paid(grp));
+    return `${rand(amount)} ${grp === 'income' ? 'came in' : 'paid'}${month === view.month ? ' so far' : ''}`;
+  };
   const interest = month === view.month ? view.status.interestToCome : (view.plan?.months.find((m) => m.month === month)?.overdraft.interest ?? 0);
 
   return (
@@ -32,7 +47,7 @@ export function Budget({ show }: { show: string | null }) {
       <header className="band title-band">
         <div className="band-in">
           <div className="band-top"><h1>Budget</h1></div>
-          <MonthPicker month={month} onChange={setMonth} first={data.household.plan_from} last={addMonths(view.month, 24)} />
+          <MonthPicker month={month} now={view.month} onChange={setMonth} first={data.household.plan_from} last={addMonths(view.month, 24)} />
           <div className="accounts three">
             <div className="account"><span>Money in</span><strong className="num">{rand(totals.income)}</strong></div>
             <div className="account"><span>Planned</span><strong className="num">{rand(totals.out)}</strong></div>
@@ -47,22 +62,25 @@ export function Budget({ show }: { show: string | null }) {
           ) : totals.left < 0 ? (
             <p>More goes out than comes in this month, so the overdraft grows by {rand(-totals.left)}.</p>
           ) : (
-            <Share view={view} month={month} left={totals.left} />
+            <WhatIsLeft view={view} month={month} totals={totals} />
           )}
+          <p className="small soft" style={{ marginTop: 10 }}>Tap Edit to change a part of the budget, or tap one item. Before you save, you see what it does to every goal.</p>
         </section>
         <div className="columns">
-          <OnceOff view={view} month={month} onOpen={setOnce} />
+          <OnceOff view={view} month={month} totals={totals} paid={paidWords('once')} onOpen={setOnce} />
           {GROUPS.filter((g) => g.id !== 'passthrough' && g.id !== 'once').map((g) => {
-            const lines = data.lines.filter((l) => l.grp === g.id && !l.archived && l.slot !== OVERDRAFT_INTEREST);
-            if (!lines.length) return null;
+            const lines = data.lines.filter((l) => l.grp === g.id && l.slot !== OVERDRAFT_INTEREST && inBudget(l, month, data.monthLines));
             const total = lines.reduce((sum, l) => sum + plannedFor(l, month, data.monthLines), 0);
             return (
               <section key={g.id} className="group">
-                <div className="group-head"><h2>{g.name}</h2><strong className="num">{rand(total)}</strong></div>
+                <GroupHead name={g.name} total={total} totals={g.id === 'income' ? null : totals} paid={paidWords(g.id)}>
+                  <button className="link edit-link" aria-label={`Edit ${g.name}`} onClick={() => setEdit(g.id)}><Icon name="type" size={18} />Edit</button>
+                </GroupHead>
+                {!lines.length && <p className="soft" style={{ paddingBottom: 12 }}>Nothing here in this month. Tap Edit to add something.</p>}
                 <ul className="rows">
                   {lines.map((l) => {
                     const amount = plannedFor(l, month, data.monthLines);
-                    const special = overrideFor(l, month, data.monthLines) !== undefined && amount !== l.amount;
+                    const special = !l.archived && overrideFor(l, month, data.monthLines) !== undefined && amount !== l.amount;
                     const due = dueDate(l, month);
                     const facts = [
                       l.account,
@@ -77,6 +95,7 @@ export function Budget({ show }: { show: string | null }) {
                             <span className="sub">{facts.join(', ')}{l.note && `. ${l.note}`}</span>
                           </span>
                           <span className="amount num">{randCents(amount)}</span>
+                          <Icon name="next" size={20} />
                         </button>
                       </li>
                     );
@@ -95,20 +114,41 @@ export function Budget({ show }: { show: string | null }) {
             );
           })}
         </div>
-        <div className="actions"><button className="button quiet" onClick={() => setOpen('new')}>Add a budget line</button></div>
         <p className="small soft" style={{ margin: '18px 0' }}>
           “Was” is what you really spent in the pay month up to {longDate(addDays(data.household.plan_from, -1))}.
         </p>
       </main>
-      {open && <LineSheet line={open === 'new' ? undefined : open} month={month} onClose={() => setOpen(null)} />}
+      {open && <LineSheet line={open} month={month} onClose={() => setOpen(null)} />}
+      {edit && <GroupSheet group={edit} month={month} onClose={() => setEdit(null)} />}
       {once && <OnceSheet cost={once === 'new' ? undefined : once} month={month} onClose={() => setOnce(null)} />}
     </>
   );
 }
 
+/** The name of a part of the budget, what it comes to, and how much of the whole month's budget that is. */
+function GroupHead({ name, total, totals, paid, children }: {
+  name: string;
+  total: number;
+  /** The whole month. Null for the money that comes in, which is what the rest is measured by. */
+  totals: MonthTotals | null;
+  /** What went out so far, in words. */
+  paid: string;
+  children?: ReactNode;
+}) {
+  const share = totals && shareOf(total, totals);
+  const words = [share && shareWords(share), paid].filter(Boolean).join(', ');
+  return (
+    <header>
+      <div className="group-head"><h2>{name}</h2><strong className="num">{rand(total)}</strong></div>
+      {share && <Meter used={share.part} planned={1} label={`${name} takes ${shareWords(share)}`} />}
+      {(words || children) && <div className="between share"><span>{words}</span>{children}</div>}
+    </header>
+  );
+}
+
 /* ---------- what does not come every month ---------- */
 
-function OnceOff({ view, month, onOpen }: { view: Outlook; month: string; onOpen: (cost: OnceCost | 'new') => void }) {
+function OnceOff({ view, month, totals, paid, onOpen }: { view: Outlook; month: string; totals: MonthTotals; paid: string; onOpen: (cost: OnceCost | 'new') => void }) {
   const { data } = useStore();
   const costs = onceCosts(data);
   const here = costs.filter((c) => c.rows.some((r) => r.month === month));
@@ -117,6 +157,8 @@ function OnceOff({ view, month, onOpen }: { view: Outlook; month: string; onOpen
   const now = here.flatMap((c) => c.rows.filter((r) => r.month === month));
 
   const row = (c: OnceCost, facts: (string | false)[], amount: number) => {
+    // What is paid or behind you is only there to look back at.
+    const canChange = c.rows.some((r) => r.month >= openFrom(view, c.line.id));
     const inside = (
       <>
         <span className="grow">
@@ -124,15 +166,15 @@ function OnceOff({ view, month, onOpen }: { view: Outlook; month: string; onOpen
           <span className="sub">{facts.filter(Boolean).join(', ')}{c.line.note && `. ${c.line.note}`}</span>
         </span>
         <span className="amount num">{randCents(amount)}</span>
+        {canChange && <Icon name="next" size={20} />}
       </>
     );
-    // What is paid or behind you is only there to look back at.
-    return <li key={c.line.id}>{c.rows.some((r) => r.month >= openFrom(view, c.line.id)) ? <button className="row" onClick={() => onOpen(c)}>{inside}</button> : <div className="row">{inside}</div>}</li>;
+    return <li key={c.line.id}>{canChange ? <button className="row" onClick={() => onOpen(c)}>{inside}</button> : <div className="row">{inside}</div>}</li>;
   };
 
   return (
     <section className="group">
-      <div className="group-head"><h2>Once-off costs</h2><strong className="num">{rand(sum(now))}</strong></div>
+      <GroupHead name="Once-off costs" total={sum(now)} totals={sum(now) > 0 ? totals : null} paid={sum(now) > 0 ? paid : ''} />
       <p className="small soft">What does not come every month, like a car service, a licence or a burst tyre.</p>
       {here.length > 0 && (
         <ul className="rows">
@@ -150,7 +192,7 @@ function OnceOff({ view, month, onOpen }: { view: Outlook; month: string; onOpen
             {later.map((c) => {
               const rows = c.rows.filter((r) => r.month > month);
               const last = rows[rows.length - 1].month;
-              return row(c, [c.line.account, rows.length > 1 ? `${longDate(rows[0].month)} to ${longDate(last)}` : longDate(last)], sum(rows));
+              return row(c, [c.line.account, monthSpan(rows[0].month, last, month)], sum(rows));
             })}
           </ul>
         </>
@@ -169,15 +211,16 @@ function Room({ view, month }: { view: Outlook; month: string }) {
   if (room === null) return null;
   return (
     <p style={{ marginTop: 10 }}>
-      {room < 50 ? `There is no room left before you miss ${goal}, so let wants or savings pay for a new cost.`
+      {room < 50 ? `There is no room left before you miss ${goal}, so take a new cost from miscellaneous or savings.`
         : <>There is room for <b>{aboutRoom(room)}</b> more before you miss <a href="#/goals">{goal}</a>.</>}
     </p>
   );
 }
 
 /** Where the money goes that this month's budget leaves for the debts. */
-function Share({ view, month, left }: { view: Outlook; month: string; left: number }) {
+function WhatIsLeft({ view, month, totals }: { view: Outlook; month: string; totals: MonthTotals }) {
   const { data } = useStore();
+  const { left } = totals;
   const step = stepIn(view, month);
   if (!step) {
     const free = freeFrom(data, view);
@@ -191,13 +234,12 @@ function Share({ view, month, left }: { view: Outlook; month: string; left: numb
   ].filter(([, amount]) => amount >= 0.5);
   return (
     <>
-      <p>After everything below, {rand(left)} is left. {parts.length > 0 && 'The plan puts it to work like this:'}</p>
+      <p>After everything below, {rand(left)} is left, {shareWords(shareOf(left, totals)!)}. {parts.length > 0 && 'The plan puts it to work like this:'}</p>
       {parts.length > 0 && (
         <table className="sum">
           <tbody>{parts.map(([name, amount]) => <tr key={name}><th scope="row">{name}</th><td>{rand(amount)}</td></tr>)}</tbody>
         </table>
       )}
-      <p className="small soft" style={{ marginTop: 10 }}>Tap a line to change it, and see what that does to every goal before you save.</p>
     </>
   );
 }

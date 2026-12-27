@@ -1,4 +1,5 @@
 import { moment, newId, type Change } from '../data/changes.ts';
+import { linesOn } from '../lib/month.ts';
 import type { Balance, Data, Rule, Txn, TxnSource } from '../lib/types.ts';
 import { closingNow, payMonthBalances, type StatementPlan } from './match.ts';
 import { inAndOut, sortInto } from './sort.ts';
@@ -28,11 +29,12 @@ export function markPassed<T extends Draft>(drafts: T[], account: string, data: 
 }
 
 export function statementDrafts(s: Statement, plan: StatementPlan, data: Data): { posted: Draft[]; pending: Draft[] } {
-  const place = (what: string, amount: number, hint: string) => sortInto({ what, amount, hint, account: s.account }, data.lines, data.rules);
+  const lines = linesOn(data);
+  const place = (row: { on_date: string; what: string; amount: number; hint: string }) => sortInto({ ...row, account: s.account }, lines(row.on_date, s.account), data.rules);
   const posted = plan.fresh.map(({ row, key }): Draft => ({
-    ...blank, id: newId(), on_date: row.on_date, what: row.what, amount: row.amount, fee: row.fee, line_id: place(row.what, row.amount, row.hint), key,
+    ...blank, id: newId(), on_date: row.on_date, what: row.what, amount: row.amount, fee: row.fee, line_id: place(row), key,
   }));
-  const pending = plan.pending.map((p): Draft => ({ ...blank, id: newId(), on_date: p.on_date, what: p.what, amount: p.amount, line_id: place(p.what, p.amount, p.hint) }));
+  const pending = plan.pending.map((p): Draft => ({ ...blank, id: newId(), on_date: p.on_date, what: p.what, amount: p.amount, line_id: place(p) }));
   return { posted: markPassed(posted, s.account, data), pending };
 }
 
@@ -51,6 +53,7 @@ export function statementChanges(
   const balance = (on_date: string, amount: number, after: number): Balance[] =>
     have(on_date, amount) ? [] : [{ id: newId(), account: s.account, on_date, amount, source: 'statement', created_at: moment(after) }];
   const changes: Change[] = [];
+  const lines = linesOn(data);
   const fresh = [...posted.map((d) => toTxn(d, s.account, 'statement', moment())), ...pending.map((d) => toTxn(d, s.account, 'statement', moment(2000)))];
   if (fresh.length) changes.push({ do: 'add-txns', rows: fresh });
   if (plan.proven.length) {
@@ -62,7 +65,7 @@ export function statementChanges(
         amount: row.amount,
         // A name that someone typed or checked says more than the bank's.
         what: entry.source === 'statement' ? row.what : entry.what,
-        line_id: entry.line_id ?? sortInto({ ...row, account: s.account }, data.lines, data.rules),
+        line_id: entry.line_id ?? sortInto({ ...row, account: s.account }, lines(row.on_date, s.account), data.rules),
         confirmed: true,
         ext_key: key,
       })),

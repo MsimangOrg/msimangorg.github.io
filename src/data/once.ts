@@ -2,7 +2,7 @@ import { addMonths, payMonthOf } from '../lib/dates.ts';
 import { r2 } from '../lib/money.ts';
 import { accountsOf, currentMonth, earlyStarts, monthFor } from '../lib/month.ts';
 import type { Outlook } from '../lib/outlook.ts';
-import { plannedFor } from '../lib/plan.ts';
+import { normalAmount, overrideFor, plannedFor } from '../lib/plan.ts';
 import type { Data, Line, MonthLine } from '../lib/types.ts';
 import { applyChange, placeOf, type Change, type MonthAmount } from './changes.ts';
 
@@ -42,17 +42,16 @@ export type Pot = 'surprises' | 'wants' | 'saving';
 export const POTS: Pot[] = ['surprises', 'wants', 'saving'];
 
 const inPot = (line: Line, pot: Pot) => (pot === 'surprises' ? line.slot === 'surprises' : line.grp === pot);
-const potLines = (data: Data, pot: Pot) => data.lines.filter((l) => !l.archived && inPot(l, pot));
 
 /** "GoalSave" when every line in it is called that, otherwise a general name. */
-export function potName(data: Data, pot: Pot): string {
-  const names = [...new Set(potLines(data, pot).map((l) => l.name))];
-  return names.length === 1 ? names[0] : { surprises: 'Surprises', wants: 'Wants', saving: 'Savings' }[pot];
+export function potName(data: Pick<Data, 'lines'>, pot: Pot): string {
+  const names = [...new Set(data.lines.filter((l) => !l.archived && inPot(l, pot)).map((l) => l.name))];
+  return names.length === 1 ? names[0] : { surprises: 'Surprises', wants: 'Miscellaneous', saving: 'Savings' }[pot];
 }
 
 /** What each line of a pot can still give in a pay month: never what is spent already, nor more than was planned when some came back. */
 function givers(data: Data, view: Outlook, pot: Pot, month: string): { line: Line; most: number }[] {
-  return potLines(data, pot).map((line) => {
+  return data.lines.filter((l) => inPot(l, pot)).map((line) => {
     const used = month === view.month ? (view.status.lines.find((s) => s.line.id === line.id)?.used ?? 0) : 0;
     return { line, most: r2(Math.max(0, plannedFor(line, month, data.monthLines) - Math.max(0, used))) };
   });
@@ -103,10 +102,11 @@ export function clearCost(data: Data, view: Outlook, lineId: string): Data {
     const rows: MonthAmount[] = [{ line_id: lineId, month: row.month, amount: null }];
     for (const [id, taken] of Object.entries(row.taken ?? {})) {
       const line = data.lines.find((l) => l.id === id);
-      if (!line) continue;
+      // A line that was taken out of the budget since does not come back for this.
+      if (!line || (line.archived && !overrideFor(line, row.month, data.monthLines))) continue;
       const now = plannedFor(line, row.month, data.monthLines);
       const amount = Math.min(r2(now + taken), Math.max(line.amount, now));
-      rows.push({ line_id: id, month: row.month, amount: amount === line.amount ? null : amount });
+      rows.push({ line_id: id, month: row.month, amount: amount === normalAmount(line) ? null : amount });
     }
     data = setMonths(data, rows);
   }
@@ -148,7 +148,7 @@ export function saveOnce(data: Data, view: Outlook, draft: OnceDraft): Change[] 
         if (share <= 0) return;
         taken[g.line.id] = share;
         const amount = r2(plannedFor(g.line, month, next.monthLines) - share);
-        rows.push({ line_id: g.line.id, month, amount: amount === g.line.amount ? null : amount });
+        rows.push({ line_id: g.line.id, month, amount: amount === normalAmount(g.line) ? null : amount });
       });
     }
     next = setMonths(next, [{ line_id: line.id, month, amount: part, taken }, ...rows]);

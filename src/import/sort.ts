@@ -40,8 +40,12 @@ const KNOWN: [slot: string, way: Way, match: RegExp][] = [
   ['subs', 'any', words('canva.*|google one|google.*|elevenlabs.*|xneelo.*|netflix.*|spotify.*|showmax|dstv|multichoice|apple com bill|itunes.*|microsoft.*|adobe.*|openai.*|chatgpt.*|anthropic.*|claude.*|youtube.*|prime video|amazon prime|audible.*|disney.*|dropbox.*')],
   ['funeral', 'any', words('funeral (?:cover|policy|plan)|avbob|old mutual funeral')],
   ['goalsave', 'any', words('tymebank|tyme|goalsave')],
-  ['wants', 'any', words('takealot.*|mr price.*|ackermans|pep|truworths.*|foschini|the fix.*|edgars|jet|h m|zara|cotton on|superbalist|shein.*|temu.*|bash|sportscene|totalsports|markham|identity|sterns|american swiss|ster kinekor|nu metro|webtickets|ticketpro|avon.*|[a-z]*nailbar.*|nails?|salon|barber.*|hair.*|spa|[a-z]*wellness.*')],
+  ['grooming', 'any', words('avon.*|[a-z]*nailbar.*|nails?|salon|barber.*|hair.*|spa|[a-z]*wellness.*|grooming')],
+  ['wants', 'any', words('takealot.*|mr price.*|ackermans|pep|truworths.*|foschini|the fix.*|edgars|jet|h m|zara|cotton on|superbalist|shein.*|temu.*|bash|sportscene|totalsports|markham|identity|sterns|american swiss|ster kinekor|nu metro|webtickets|ticketpro')],
 ];
+
+/** Where something goes in a budget without a line of its own for it. */
+const INSTEAD: Record<string, string> = { grooming: 'wants' };
 
 /** The categories Capitec prints, where they mean one clear budget line. */
 const HINTS: Record<string, string> = {
@@ -57,7 +61,7 @@ const HINTS: Record<string, string> = {
   electricity: 'power',
   'loan payments': 'loan',
   'vehicle insurance': 'carinsurance',
-  'personal care': 'wants',
+  'personal care': 'grooming',
   'clothing shoes': 'wants',
   'going out': 'wants',
   fees: 'fees',
@@ -65,8 +69,8 @@ const HINTS: Record<string, string> = {
 
 /** Two lines can share a purpose, one for each account. Prefer the one for this account. */
 export function lineFor(slot: string, account: string, lines: Line[]): Line | undefined {
-  const same = lines.filter((l) => l.slot === slot && !l.archived);
-  return same.find((l) => l.account === account) ?? same[0];
+  const same = lines.filter((l) => l.slot === slot);
+  return same.find((l) => l.account === account) ?? same[0] ?? (INSTEAD[slot] ? lineFor(INSTEAD[slot], account, lines) : undefined);
 }
 
 export interface Sortable {
@@ -76,12 +80,13 @@ export interface Sortable {
   hint?: string;
 }
 
+/** `lines` are the ones that were in the budget on the day of the payment. */
 export function sortInto(item: Sortable, lines: Line[], rules: Rule[]): string | null {
   const own = rules
     .filter((r) => ruleMatches(r.pattern, item.what))
     .sort((a, b) => plain(b.pattern).length - plain(a.pattern).length)[0];
   if (own) {
-    const line = lines.find((l) => l.id === own.line_id && !l.archived);
+    const line = lines.find((l) => l.id === own.line_id);
     if (line) return (line.slot === 'other' ? line : (lineFor(line.slot, item.account, lines.filter((l) => l.grp === line.grp)) ?? line)).id;
   }
 

@@ -2,7 +2,7 @@ import { alreadyIn, type Figures } from '../data/balances.ts';
 import { applyChange, moment, newId } from '../data/changes.ts';
 import { addDays } from '../lib/dates.ts';
 import { asTyped, r2 } from '../lib/money.ts';
-import { accountsOf, latestBalance } from '../lib/month.ts';
+import { accountsOf, latestBalance, linesOn } from '../lib/month.ts';
 import { outlook } from '../lib/outlook.ts';
 import type { Data, Txn } from '../lib/types.ts';
 import { markPassed, toTxn, type Draft } from './drafts.ts';
@@ -97,11 +97,12 @@ export function byAccount(shots: Shot[], data: Data): Shot[] {
 
 export function shotDrafts(shot: Shot, account: string, data: Data): ShotDraft[] {
   const here = hereAlready(shot.rows, account, data);
+  const lines = linesOn(data);
   const drafts = shot.rows.map((row): ShotDraft => {
     const same = here.get(row) ?? null;
     return {
       id: newId(), on_date: row.on_date, what: row.what, amount: row.amount, fee: 0, key: null, passed: false,
-      line_id: sortInto({ what: row.what, amount: row.amount, account }, data.lines, data.rules),
+      line_id: sortInto({ what: row.what, amount: row.amount, account }, lines(row.on_date, account), data.rules),
       on: !same,
       saw: row.what,
       dateSeen: row.dateSeen,

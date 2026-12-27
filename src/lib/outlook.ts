@@ -51,7 +51,7 @@ export const stepIn = (view: Outlook, month: string): PlanMonth | null =>
 
 /** What the budget of a pay month leaves for the debts: the instalments, and everything on top of them. */
 export function forDebts(data: Pick<Data, 'lines' | 'monthLines'>, month: string): number {
-  const instalments = data.lines.filter((l) => l.debt_id && !l.archived).reduce((sum, l) => sum + plannedFor(l, month, data.monthLines), 0);
+  const instalments = data.lines.filter((l) => l.debt_id).reduce((sum, l) => sum + plannedFor(l, month, data.monthLines), 0);
   return r2(monthTotals(data.lines, month, data.monthLines).left + instalments);
 }
 
@@ -152,7 +152,7 @@ export function movesOnPayday(data: Data, view: Outlook): Move[] {
     .filter((e) => e.account !== home)
     .flatMap(({ account, amount }) => {
       const end = data.lines
-        .filter((l) => l.account === account && !l.archived && l.slot !== OVERDRAFT_INTEREST)
+        .filter((l) => l.account === account && l.slot !== OVERDRAFT_INTEREST)
         .reduce((sum, l) => {
           const planned = plannedFor(l, view.from, data.monthLines);
           return sum + (l.grp === 'income' ? planned : -((l.debt_id && step.debts[l.debt_id]?.paid) || planned));

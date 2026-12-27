@@ -219,6 +219,15 @@ describe('sorting', () => {
     expect(sort('Mr Price Sampletown', -10, 'FNB')).toBe('want1');
   });
 
+  it('puts grooming on its own line, or with the wants while there is none', () => {
+    const own = [...lines, line({ id: 'groom', grp: 'wants', slot: 'grooming', amount: 1, account: 'Capitec' })];
+    const both = (what: string, hint = '') => [own, lines].map((list) => sortInto({ what, amount: -10, account: 'Capitec', hint }, list, rules));
+    for (const what of ['Avon Sampletown', 'Samplenailbar', 'City Barbers', 'Hair By Sample']) expect(both(what)).toEqual(['groom', 'want2']);
+    expect(both('Sample Studio', 'Personal Care')).toEqual(['groom', 'want2']);
+    expect(both('Spar Sampletown')).toEqual(['food', 'food']);
+    expect(both('Mr Price Sampletown')).toEqual(['want2', 'want2']);
+  });
+
   it('uses the bank\u2019s label last, and leaves the rest for a person', () => {
     expect(sort('Sample Family Practice', -10, 'Capitec', 'Doctors & Therapists')).toBe('med');
     expect(sort('Cash Sent')).toBeNull();

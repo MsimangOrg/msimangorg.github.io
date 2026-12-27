@@ -72,7 +72,7 @@ function NeedsPlace({ account, groups, drafts, change, forget, setForget }: {
               </span>
               <span className="amount num">{total > 0 && '+'}{randCents(total)}</span>
             </div>
-            <LineSelect value={first.line_id} account={account} moneyIn={first.amount > 0} label={`What was ${first.what} for?`} onChange={(line_id) => change(g.drafts.map((d) => d.id), { line_id })} />
+            <LineSelect value={first.line_id} on={first.on_date} account={account} moneyIn={first.amount > 0} label={`What was ${first.what} for?`} onChange={(line_id) => change(g.drafts.map((d) => d.id), { line_id })} />
             {g.pattern && ruleFor(first.what, lineOf(first, data.lines)) && (
               <label className="check small">
                 <input
@@ -189,7 +189,7 @@ export function StatementReview({ statement, onCancel, onDone }: { statement: St
                     <span className="grow"><span className="name">{d.what}</span><span className="sub">{shortDate(d.on_date)}{pendingIds.has(d.id) && ', still pending'}</span></span>
                     <span className="amount num">{d.amount > 0 && '+'}{randCents(d.amount)}</span>
                   </div>
-                  <LineSelect value={d.line_id} account={statement.account} moneyIn={d.amount > 0} label={`What was ${d.what} for?`} onChange={(line_id) => change([d.id], { line_id })} />
+                  <LineSelect value={d.line_id} on={d.on_date} account={statement.account} moneyIn={d.amount > 0} label={`What was ${d.what} for?`} onChange={(line_id) => change([d.id], { line_id })} />
                 </li>
               ))}
             </ul>

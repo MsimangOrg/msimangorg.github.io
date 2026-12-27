@@ -88,3 +88,12 @@ export function goalDates(today: string, chosen: string): string[] {
   return [...new Set([...soon, ...far, ...(chosen ? [chosen] : [])])].sort();
 }
 export const monthRange = (month: string): string => `${shortDate(month)} to ${shortDate(lastDay(month))}`;
+
+/** A pay month goes by the name of its payday: "January 2027", or just "January" when that is in the same year as `near`. */
+export function monthName(month: string, near = ''): string {
+  const { y, m } = parts(month);
+  return near !== '' && parts(near).y === y ? MONTHS[m - 1] : `${MONTHS[m - 1]} ${y}`;
+}
+/** "January to March", "January to March 2027", "November 2026 to January 2027" */
+export const monthSpan = (first: string, last: string, near = ''): string =>
+  first === last ? monthName(first, near) : `${monthName(first, near === '' || parts(near).y !== parts(first).y ? last : near)} to ${monthName(last, near)}`;

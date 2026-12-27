@@ -10,7 +10,7 @@ import { useLock } from '../ui/Lock.tsx';
 import { OwnPassword, useStep } from '../ui/saving.tsx';
 
 export function Settings() {
-  const { data, me, apply, say, backend } = useStore();
+  const { data, me, apply, say, backend, hidden, setHidden } = useStore();
   const lock = useLock();
   /** The code that was made here, and what was known before that. */
   const [made, setMade] = useState<{ code: string; before: Data } | null>(null);
@@ -67,6 +67,13 @@ export function Settings() {
           <ul className="rows">
             <li><a className="row" href="#/security"><Icon name="lock" className="lead-icon" /><span className="grow"><span className="name">Security</span><span className="sub">Sign-in code {data.safety.codes.includes(me.user_id) ? 'on' : 'off'}, lock on this device {lock.settings.key ? 'on' : 'off'}, and where you are signed in</span></span><Icon name="next" size={20} /></a></li>
             <li><a className="row" href="#/history"><Icon name="history" className="lead-icon" /><span className="grow"><span className="name">History</span><span className="sub">Who changed what, and a way to undo it</span></span><Icon name="next" size={20} /></a></li>
+            <li>
+              <label className="row">
+                <Icon name="eye-off" className="lead-icon" />
+                <span className="grow"><span className="name">Hide the amounts</span><span className="sub">Dots instead of figures on this device, for when others can see your screen</span></span>
+                <input type="checkbox" checked={hidden} onChange={(e) => setHidden(e.target.checked)} />
+              </label>
+            </li>
           </ul>
         </section>
         <section className="section">

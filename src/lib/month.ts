@@ -1,9 +1,14 @@
 import { PAYDAY, addDays, dayOf, daysBetween, iso, nextMonth, parts, payMonthOf } from './dates.ts';
 import { r2 } from './money.ts';
-import { OVERDRAFT_INTEREST, makePlan, monthTotals, plannedFor, rollForward, type Plan, type PlanInput, type PlanMonth } from './plan.ts';
+import { OVERDRAFT_INTEREST, inBudget, makePlan, monthTotals, plannedFor, rollForward, type Plan, type PlanInput, type PlanMonth } from './plan.ts';
 import type { Balance, Data, Debt, Line, Txn } from './types.ts';
 
 /* ---------- when a pay month really starts ---------- */
+
+/** So many days before payday a salary can come in early. */
+const EARLIEST = PAYDAY - 13;
+/** Payments from this day on tell everything about a pay month. */
+export const neededFor = (month: string): string => addDays(month, -EARLIEST);
 
 /** account -> pay month -> the date the salary actually landed, when it was early. */
 export type Starts = Record<string, Record<string, string>>;
@@ -18,7 +23,7 @@ export function earlyStarts(data: Pick<Data, 'lines' | 'txns' | 'household'>): S
   for (const t of data.txns) {
     if (!t.line_id || !salary.has(t.line_id) || t.amount <= 0) continue;
     const { y, m, d } = parts(t.on_date);
-    if (d < 13 || d >= PAYDAY) continue;
+    if (d < PAYDAY - EARLIEST || d >= PAYDAY) continue;
     const month = iso(y, m, PAYDAY);
     if (month <= data.household.plan_from) continue;
     const forAccount = (starts[t.account] ??= {});
@@ -209,6 +214,33 @@ export function txnsIn(data: Data, month: string, starts: Starts): Txn[] {
   return data.txns.filter((t) => monthFor(t.on_date, t.account, starts) === month);
 }
 
+/**
+ * The budget lines that a payment of some day can belong to. What was taken out of the budget is
+ * still there for the pay months before it went.
+ */
+export function linesOn(data: Data): (on_date: string, account: string) => Line[] {
+  const starts = earlyStarts(data);
+  return (on_date, account) => {
+    const month = monthFor(on_date, account, starts);
+    return data.lines.filter((l) => inBudget(l, month, data.monthLines));
+  };
+}
+
+/** What went out on each budget line, or came in on it, by its id. */
+export function usedOn(txns: Txn[]): Map<string, number> {
+  const used = new Map<string, number>();
+  for (const t of txns) if (t.line_id) used.set(t.line_id, (used.get(t.line_id) ?? 0) + t.amount);
+  return used;
+}
+
+/** The first and the last day with payments that belong to a pay month, up to today. An early salary starts it a little sooner. */
+export function daysOf(month: string, accounts: string[], starts: Starts, today: string): { from: string; to: string } {
+  const from = accounts.map((a) => startOf(month, a, starts)).reduce((a, b) => (b < a ? b : a), month);
+  const end = accounts.map((a) => startOf(nextMonth(month), a, starts)).reduce((a, b) => (b > a ? b : a), '');
+  const last = addDays(end || nextMonth(month), -1);
+  return { from, to: last < today ? last : today };
+}
+
 /** Where most of an account's payments went in the last two months. The bank takes its fees by itself, so nobody looks for those. */
 export function usedMost(data: Pick<Data, 'lines' | 'txns'>, account: string, moneyIn: boolean, today: string): Line[] {
   const since = addDays(today, -60);
@@ -246,8 +278,7 @@ export function monthStatus(data: Data, month: string, today: string): MonthStat
   const starts = earlyStarts(data);
   const accounts = accountsOf(data);
   const txns = txnsIn(data, month, starts);
-  const used = new Map<string, number>();
-  for (const t of txns) if (t.line_id) used.set(t.line_id, (used.get(t.line_id) ?? 0) + t.amount);
+  const used = usedOn(txns);
 
   // The plan as it stood on payday sets this month's target.
   const startBalances = accounts.map((a) => balanceAtStart(data, a, startOf(month, a, starts)));
@@ -256,7 +287,7 @@ export function monthStatus(data: Data, month: string, today: string): MonthStat
   const first = opening?.months[0];
 
   const lines: LineStatus[] = data.lines
-    .filter((l) => !l.archived)
+    .filter((l) => inBudget(l, month, data.monthLines))
     .map((line) => {
       const sign = line.grp === 'income' ? 1 : -1;
       const spent = r2(sign * (used.get(line.id) ?? 0));
@@ -388,7 +419,7 @@ export function planInput(data: Data, from: string, overdraft: number, now: Mean
   const od = overdraftOf(data.debts);
   const instalmentFor = (debtId: string, month: string) =>
     data.lines
-      .filter((l) => l.debt_id === debtId && !l.archived)
+      .filter((l) => l.debt_id === debtId)
       .reduce((sum, l) => sum + plannedFor(l, month, data.monthLines), 0);
   return {
     from,

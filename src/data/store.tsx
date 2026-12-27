@@ -10,9 +10,10 @@ interface Store {
   data: Data;
   me: Member;
   today: string;
-  /** The oldest pay month that has been loaded. */
+  /** Payments from this day on are in `data`. */
   since: string;
-  showEarlier: () => void;
+  /** Reads the payments from an earlier day on too. Answers false if that did not work. */
+  goBackTo: (day: string) => Promise<boolean>;
   /** Shows the changes at once, then saves all of them. Answers false if that did not work, and then none is saved. */
   apply: (changes: Change | Change[], done?: string) => Promise<boolean>;
   /** Reads everything again, after something that does not go through `apply`. */
@@ -44,9 +45,13 @@ export function StoreProvider({ backend, children }: { backend: Backend; childre
   const [state, setState] = useState<'loading' | 'slow' | 'ready' | 'offline' | 'failed' | 'outsider'>('loading');
   const [today, setToday] = useState(todayNow);
   const [since, setSince] = useState(() => addMonths(payMonthOf(todayNow()), -PAST_MONTHS));
+  /** The same, for the next time that everything is read. */
+  const from = useRef(since);
   const [note, setNote] = useState<Note | null>(null);
   const [hidden, setHidden] = useState(() => localStorage.getItem(HIDE) === 'yes');
   const loadedAt = useRef(0);
+  /** What was asked for last, and what is on the screen. An answer that comes too late does not go over a newer one. */
+  const turns = useRef({ asked: 0, shown: 0 });
   const saving = useRef(0);
   /** What the database held when it was last read. */
   const truth = useRef<Data | null>(null);
@@ -59,15 +64,25 @@ export function StoreProvider({ backend, children }: { backend: Backend; childre
   }, [note]);
 
   const refresh = useCallback(async () => {
-    const next = await backend.load(since);
+    const [turn, first] = [++turns.current.asked, from.current];
+    const next = await backend.load(first);
     loadedAt.current = Date.now();
     setToday(todayNow());
     // Something was changed while this was loading. That save brings its own refresh.
-    if (saving.current > 0) return;
+    if (saving.current > 0 || turn < turns.current.shown) return;
+    turns.current.shown = turn;
     truth.current = next;
-    if (next) setData(next);
+    if (next) {
+      setData(next);
+      setSince(first);
+    }
     setState(next?.members.some((m) => m.user_id === backend.me) ? 'ready' : 'outsider');
-  }, [backend, since]);
+  }, [backend]);
+  const goBackTo = useCallback(async (day: string) => {
+    const month = payMonthOf(day);
+    if (month < from.current) from.current = month;
+    return refresh().then(() => true, () => false);
+  }, [refresh]);
 
   const start = useCallback(() => {
     if (!navigator.onLine) setState((s) => (s === 'ready' ? s : 'offline'));
@@ -127,14 +142,14 @@ export function StoreProvider({ backend, children }: { backend: Backend; childre
     () =>
       data && me
         ? {
-            data, me, today, since, showEarlier: () => setSince((s) => addMonths(s, -PAST_MONTHS)), apply, reload: start, say, backend, hidden,
+            data, me, today, since, goBackTo, apply, reload: start, say, backend, hidden,
             setHidden: (yes) => {
               localStorage.setItem(HIDE, yes ? 'yes' : 'no');
               setHidden(yes);
             },
           }
         : null,
-    [data, me, today, since, apply, start, say, backend, hidden],
+    [data, me, today, since, goBackTo, apply, start, say, backend, hidden],
   );
   // Everything below writes its amounts with the same few functions, so they are told here.
   hideAmounts(hidden);

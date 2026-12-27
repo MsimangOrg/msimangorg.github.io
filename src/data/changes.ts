@@ -1,6 +1,6 @@
 import { nextMonth } from '../lib/dates.ts';
-import { overrideFor } from '../lib/plan.ts';
-import type { Balance, Data, Debt, Household, Investment, InvestmentValue, Line, MonthLine, Rule, Txn } from '../lib/types.ts';
+import { normalAmount, overrideFor } from '../lib/plan.ts';
+import type { Balance, Data, Debt, Group, Household, Investment, InvestmentValue, Line, MonthLine, Rule, Txn } from '../lib/types.ts';
 
 /** An amount for one pay month. Null takes the line back to its normal amount. */
 export type MonthAmount = Omit<MonthLine, 'amount'> & { amount: number | null };
@@ -65,21 +65,51 @@ export const newId = (): string => crypto.randomUUID();
 /** A moment `after` milliseconds from now, for keeping things saved together in order. */
 export const moment = (after = 0): string => new Date(Date.now() + after).toISOString();
 
+/** Where money mostly goes out bit by bit, and not as one bill a month. */
+const BIT_BY_BIT = new Set<Group>(['transport', 'daily', 'wants']);
+/** A new budget line that nobody has filled in yet, at the end of its part of the budget. */
+export const blankLine = (data: Data, id: string, grp: Group, account: string): Line => ({
+  id, grp, slot: 'other', name: '', amount: 0, account, track: BIT_BY_BIT.has(grp) ? 'spend' : 'bill', due_day: null, note: '',
+  last_actual: null, debt_id: null, investment_id: null, sort: Math.max(0, ...data.lines.filter((l) => l.grp === grp).map((l) => l.sort)) + 1, archived: false,
+});
+
 /** What is still owed on a loan, when someone has just read it off the bank's screen. */
 export const loanNow = (debt: Debt, owed: number, today: string): Change => ({ do: 'save-debt', debt: { ...debt, balance: Math.abs(owed), balance_on: today } });
 
 /**
- * A new normal amount from one pay month on. Months before it keep the amount they had,
+ * A new normal amount from one pay month on, or none any more. Months before it keep the amount they had,
  * so looking back still shows the budget as it was. A new line starts in that month.
  */
 export function everyMonthFrom(data: Data, line: Line, month: string): Change[] {
-  const before = data.lines.find((l) => l.id === line.id)?.amount ?? 0;
+  const known = data.lines.find((l) => l.id === line.id);
+  const before = known ? normalAmount(known) : 0;
   const rows: MonthAmount[] = [];
-  if (before !== line.amount) {
+  if (before !== normalAmount(line)) {
     for (let m = data.household.plan_from; m < month; m = nextMonth(m)) {
       if (!overrideFor(line, m, data.monthLines)) rows.push({ line_id: line.id, month: m, amount: before });
     }
   }
-  if (overrideFor(line, month, data.monthLines)) rows.push({ line_id: line.id, month, amount: null });
+  // Another month keeps its own amount, unless the whole line goes.
+  for (const own of data.monthLines) {
+    if (own.line_id === line.id && (line.archived ? own.month >= month : own.month === month)) rows.push({ line_id: line.id, month: own.month, amount: null });
+  }
   return [{ do: 'save-line', line }, ...(rows.length ? [{ do: 'set-months' as const, rows }] : [])];
 }
+
+/** Whether a change to the budget is for one pay month only, or from that month on. */
+export type Span = 'month' | 'every';
+
+/** Saves a budget line, a new one too, with what it costs in one pay month only or from that month on. */
+export function saveLine(data: Data, line: Line, amount: number, month: string, span: Span): Change[] {
+  if (span === 'every') return everyMonthFrom(data, { ...line, amount, archived: false }, month);
+  const known = data.lines.some((l) => l.id === line.id);
+  // A new line for one month has no normal amount, so it is in no other month.
+  const saved: Line = known ? line : { ...line, amount, archived: true };
+  return [{ do: 'save-line', line: saved }, { do: 'set-months', rows: [{ line_id: line.id, month, amount: amount === normalAmount(saved) ? null : amount }] }];
+}
+
+/** Takes a budget line out of one pay month only, or out of the budget from that month on. */
+export const dropLine = (data: Data, line: Line, month: string, span: Span): Change[] =>
+  span === 'every'
+    ? everyMonthFrom(data, { ...line, archived: true }, month)
+    : [{ do: 'set-months', rows: [{ line_id: line.id, month, amount: normalAmount(line) === 0 ? null : 0 }] }];

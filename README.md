@@ -3,12 +3,12 @@
 A private budget for a couple with two salaries and two separate bank accounts. One plan, on both phones.
 
 - **Now** shows what is left for food, transport and daily costs until the next salary, and what to do next. For an account with an overdraft it shows what you can still use, not the minus figure. It also says when each bank account was last brought up to date, and asks the other person if that is long ago.
-- **Budget** holds every line of the month, with what it really cost last time. Once-off costs, such as a car service, go in here too. Before you save a change, you see what it does to every goal.
-- **Spending** lists every payment and where it belongs. If a balance does not match the payments, it says how much is missing.
+- **Budget** holds every item of the month, with what it really cost last time. Each part of it, like Home or Transport, shows its share of the money in and what is paid so far. **Edit** changes its amounts and names, adds items and takes them out, for one month only or from that month on. Once-off costs, such as a car service, go in here too. Before you save a change, you see what it does to every goal.
+- **Spending** lists every payment and where it belongs, for a pay month or for any dates you choose. If a balance does not match the payments, it says how much is missing.
 - **Update** takes a payment by hand: the amount, the category and the balance after it. For an FNB account with an overdraft you can type “Available”, “Balance” or both, and the app works out what is really yours. It also reads a screenshot of the bank’s app: you check every payment, change its name, choose its category and save. And it reads monthly statements (PDF) from FNB and Capitec.
 - **Loans** says what to do on the next payday: which instalments go off, what to pay extra, and which overdraft limit to ask the bank for. Below that, each debt has its own table down to nothing.
 - **Goals** has one card for each goal, with how far it is and the date it is reached. A slider shows what spending more or less does to those dates.
-- **Invest** keeps track of savings and investments, and shows what they can grow to once the debts are gone. It only does arithmetic with the growth you type in. It gives no advice, and it cannot buy anything.
+- **Invest** keeps track of savings and investments. It says from which payday what goes in, what comes free once the debts are gone, and what it all can grow to. It only does arithmetic with the growth you type in. It gives no advice, and it cannot buy anything.
 
 Everything hangs together. Change one amount, a limit or a date, and all tabs work with it at once.
 
@@ -34,7 +34,7 @@ Under **Security** each person can add:
 - a **lock** on this device, opened with the face, finger or screen code the phone already has;
 - a look at **where you are signed in**, with a button to sign out one device or all others.
 
-**History** shows who changed what, and every sign-in. A change can be undone, unless something in it was changed again later. The eye at the top of **Now** hides all amounts.
+**History** shows who changed what, and every sign-in. A change can be undone, unless something in it was changed again later. **Hide the amounts** under Settings shows dots instead of figures.
 
 ### Someone lost their phone
 

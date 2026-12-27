@@ -31,7 +31,7 @@ type Open =
   | { is: 'password' };
 
 export function Now() {
-  const { data, today, hidden, setHidden } = useStore();
+  const { data, today } = useStore();
   const view = useMemo(() => outlook(data, today), [data, today]);
   const [open, setOpen] = useState<Open | null>(null);
   const { status } = view;
@@ -43,10 +43,7 @@ export function Now() {
         <div className="band-in">
           <div className="band-top">
             <h1>{data.household.name}</h1>
-            <span className="tools">
-              <button className="round" aria-pressed={hidden} aria-label="Hide the amounts" onClick={() => setHidden(!hidden)}><Icon name={hidden ? 'eye-off' : 'eye'} /></button>
-              <a className="round" href="#/settings" aria-label="Settings"><Icon name="gear" /></a>
-            </span>
+            <a className="round" href="#/settings" aria-label="Settings"><Icon name="gear" /></a>
           </div>
           <p className="hero-label">Left for food, transport and daily costs</p>
           <strong className="hero">{rand(daily.safe)}</strong>
@@ -83,7 +80,7 @@ export function Now() {
         <div>
           <Bills view={view} onOpen={setOpen} />
           <section className="section">
-            <header><h2>Giving and wants</h2></header>
+            <header><h2>Giving and miscellaneous</h2></header>
             <Meters lines={status.lines.filter((s) => s.line.track === 'spend' && (s.line.grp === 'giving' || s.line.grp === 'wants' || s.line.grp === 'saving' || s.line.grp === 'home'))} />
           </section>
         </div>
@@ -440,7 +437,7 @@ function MonthEnd({ view, onOpen }: { view: Outlook; onOpen: (o: Open) => void }
     ['Still coming in', sum.toCome],
     ['Bills still to pay', -sum.bills],
     ['Food, transport and daily costs', -sum.daily],
-    ['Giving, wants and the rest', -sum.other],
+    ['Giving, miscellaneous and the rest', -sum.other],
   ];
   return (
     <section className="section">

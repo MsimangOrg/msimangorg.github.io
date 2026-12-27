@@ -1,5 +1,8 @@
-import { PAYDAY, daysBetween, isRealDate, iso, longDate, nextMonth, parts, shortDate, timeOf } from './dates.ts';
+import { PAYDAY, daysBetween, fullDate, isRealDate, iso, longDate, nextMonth, parts, shortDate, timeOf } from './dates.ts';
+import type { Step } from './invest.ts';
+import { rand } from './money.ts';
 import type { OldBalance, Updated } from './month.ts';
+import type { Share } from './plan.ts';
 import type { Data, Group, Line } from './types.ts';
 
 export const GROUPS: { id: Group; name: string }[] = [
@@ -10,7 +13,7 @@ export const GROUPS: { id: Group; name: string }[] = [
   { id: 'daily', name: 'Food and daily costs' },
   { id: 'giving', name: 'Giving' },
   { id: 'saving', name: 'Saving and investing' },
-  { id: 'wants', name: 'Wants' },
+  { id: 'wants', name: 'Miscellaneous' },
   { id: 'loans', name: 'Loans' },
   { id: 'passthrough', name: 'Outside the budget' },
 ];
@@ -24,8 +27,20 @@ export function lineName(line: Line, data: Pick<Data, 'lines'>): string {
   return twin ? `${line.name} (${line.account})` : line.name;
 }
 
+/** "23% of the money in", or "29% of everything planned" in a month in which more goes out than comes in. */
+export const shareWords = ({ part, of }: Share): string =>
+  `${part > 0 && part < 0.005 ? 'less than 1' : Math.round(part * 100)}% of ${of === 'income' ? 'the money in' : 'everything planned'}`;
+
 /** "a", "a and b", "a, b and c". */
 export const listOf = (parts: string[]): string => (parts.length < 2 ? parts.join('') : `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}`);
+
+/** "R2,000 goes in every payday, starting on 25 January 2027." The first step is this month's. */
+export function inWords(steps: Step[], nextPayday: string): string {
+  const next = steps.filter((s) => s.from <= nextPayday).pop();
+  if (next?.amount) return `${rand(next.amount)} goes in every payday${steps[0].amount ? '' : `, starting on ${fullDate(next.from)}`}.`;
+  const first = steps.find((s) => s.from > nextPayday && s.amount);
+  return first ? `${rand(first.amount)} goes in every payday, starting on ${fullDate(first.from)}.` : 'Nothing goes in yet.';
+}
 
 /** The day in a pay month on which a line is normally paid. */
 export function dueDate(line: Line, month: string): string | null {

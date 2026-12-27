@@ -1,6 +1,7 @@
-import { dayOf, fullDate, shortDate } from './dates.ts';
+import { dayOf, fullDate, monthName, nextMonth, shortDate } from './dates.ts';
 import { accountName, lineName, plural } from './labels.ts';
 import { r2, rand, randCents } from './money.ts';
+import { normalAmount } from './plan.ts';
 import { deviceName } from './safety.ts';
 import type { Balance, Data, Debt, Household, Investment, InvestmentValue, Line, Member, MonthLine, Rule, Txn } from './types.ts';
 
@@ -64,7 +65,9 @@ function differences<T>(was: T, now: T, say: { [K in keyof T]?: (value: T[K]) =>
   return found.join(', ') || 'small details';
 }
 
-function tell(row: HistoryRow, data: Words): Fact {
+/** `from` is the pay month in which a new normal amount starts, when earlier months keep the old one. */
+function tell(row: HistoryRow, data: Words, from?: string): Fact {
+  const since = from ? ` from ${monthName(from, dayOf(row.at))} on` : '';
   const place = (id: string | null) => {
     const line = data.lines.find((l) => l.id === id);
     return line ? lineName(line, data) : id ? 'a line that is gone' : 'no category';
@@ -88,13 +91,14 @@ function tell(row: HistoryRow, data: Words): Fact {
     }
     case 'lines': {
       const l = (row.now ?? row.was)!;
-      const once = l.grp === 'once';
       const many: [string, string] = ['budget line changed', 'budget lines changed'];
-      if (!row.now || (row.now.archived && !row.was?.archived)) return [`Took ${l.name} out of the budget`, ...many];
-      if (!row.was) return [once ? `New once-off cost: ${l.name}` : `New in the budget: ${l.name}, ${rand(l.amount)} a month`, ...many];
-      if (row.was.archived && !row.now.archived) return [`Put ${l.name} back in the budget`, ...many];
+      // A line that is new and already out of the budget is for one month only. Its amount comes in the next sentence.
+      if (!row.was) return [l.grp === 'once' ? `New once-off cost: ${l.name}` : `New in the budget: ${l.name}${l.archived ? '' : `, ${rand(l.amount)} a month${since}`}`, ...many];
+      if (!row.now || (row.now.archived && !row.was.archived)) return [`Took ${l.name} out of the budget${since}`, ...many];
+      if (row.was.archived && !row.now.archived) return [`Put ${l.name} back in the budget${since}`, ...many];
+      const { amount } = row.now;
       const other = differences(row.was, row.now, {
-        amount: (v) => `${rand(v)} a month`, name: (v) => `“${v}”`, account: String, due_day: (v) => (v ? `day ${v}` : 'no fixed day'),
+        amount: (v) => `${rand(v)} a month${v === amount ? since : ''}`, name: (v) => `“${v}”`, account: String, due_day: (v) => (v ? `day ${v}` : 'no fixed day'),
         track: (v) => (v === 'bill' ? 'once a month' : 'bit by bit'), note: (v) => (v ? `the note “${v}”` : 'no note'), investment_id: into,
       });
       return [`${lineName(row.was, data)}: ${other}`, ...many];
@@ -102,8 +106,8 @@ function tell(row: HistoryRow, data: Words): Fact {
     case 'month_lines': {
       const m = (row.now ?? row.was)!;
       const line = data.lines.find((l) => l.id === m.line_id);
-      const amount = (x: MonthLine | null) => (x ? rand(x.amount) : line?.grp === 'once' ? 'nothing' : 'the normal amount');
-      return [`${place(m.line_id)}, month of ${shortDate(m.month)}: ${row.was ? `${amount(row.was)} is now ${amount(row.now)}` : amount(row.now)}`, 'month amount changed', 'month amounts changed'];
+      const amount = (x: MonthLine | null) => (x ? rand(x.amount) : line?.grp === 'once' || line?.archived ? 'nothing' : 'the normal amount');
+      return [`${place(m.line_id)}, ${monthName(m.month, dayOf(row.at))}: ${row.was ? `${amount(row.was)} is now ${amount(row.now)}` : amount(row.now)}`, 'month amount changed', 'month amounts changed'];
     }
     case 'debts': {
       const d = (row.now ?? row.was)!;
@@ -153,6 +157,29 @@ function tell(row: HistoryRow, data: Words): Fact {
       return [`${EVENTS[event] ?? event}${device ? ` on ${deviceName(device)}` : ''}`, 'sign-in', 'sign-ins'];
     }
   }
+}
+
+/**
+ * A normal amount changes from some pay month on, and then the months before it get the old one as their own. That is
+ * only how the app remembers it, so those months are not told one by one: the sentence about the line says from when.
+ */
+function normalAmounts(group: HistoryRow[]): { quiet: Set<HistoryRow>; from: Map<HistoryRow, string> } {
+  const quiet = new Set<HistoryRow>();
+  const from = new Map<HistoryRow, string>();
+  for (const row of group) {
+    if (row.tbl !== 'lines' || !row.now) continue;
+    const [was, now] = [row.was ? normalAmount(row.was) : 0, normalAmount(row.now)];
+    if (was === now) continue;
+    for (const own of group) {
+      if (own.tbl !== 'month_lines' || (own.now ?? own.was)!.line_id !== row.now.id) continue;
+      if (!own.was && own.now!.amount === was) {
+        quiet.add(own);
+        const next = nextMonth(own.now!.month);
+        if (next > (from.get(row) ?? '')) from.set(row, next);
+      } else if (!own.now && (own.was!.amount === now || row.now.archived)) quiet.add(own);
+    }
+  }
+  return { quiet, from };
 }
 
 /** What to show first when payments, amounts and balances were saved together. */
@@ -208,7 +235,8 @@ export function entriesFrom(rows: HistoryRow[], data: Words): Entry[] {
         || data.lines.some((l) => l.investment_id === row.now!.id && !net.has(`lines ${l.id}`))))));
 
     const sorted = [...group].sort((x, y) => ORDER.indexOf(x.tbl) - ORDER.indexOf(y.tbl) || x.id - y.id);
-    const told = sorted.map((row) => tell(row, data));
+    const { quiet, from } = normalAmounts(group);
+    const told = sorted.filter((row) => !quiet.has(row)).map((row) => tell(row, data, from.get(row)));
     const facts = told.map(([words]) => words);
     const kinds = [...new Map(told.map(([, one, many]) => [one, many]))];
     return {

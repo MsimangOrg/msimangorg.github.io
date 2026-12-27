@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyChange, type Change } from '../src/data/changes.ts';
+import { applyChange, blankLine, dropLine, saveLine, type Change } from '../src/data/changes.ts';
 import { changesBetween, putBack } from '../src/data/demo.ts';
 import { entriesFrom, type HistoryRow } from '../src/lib/history.ts';
 import type { Data } from '../src/lib/types.ts';
@@ -58,11 +58,35 @@ describe('the words in the history', () => {
       'Goal for the loans: 25 July 2027 is now 25 August 2027',
       'loan: R9,000 owed is now R8,000 owed, 24% interest is now 25.5% interest',
       'od: no limit is now a limit of R39,000',
-      'food, month of 25 Feb: R5,000 is now the normal amount',
-      'food, month of 25 Feb: R5,000',
+      'food, February: R5,000 is now the normal amount',
+      'food, February: R5,000',
       'food: R6,000 a month is now R5,500 a month',
       'Corner shop: R250 is now R205, food is now no category',
     ]);
+  });
+
+  it('say from which month on something is different, and not what that took', () => {
+    const start = sampleData({ monthLines: [{ line_id: 'food', month: '2027-06-25', amount: 7000 }] });
+    const f = family(start);
+    const line = (id: string) => f.data.lines.find((l) => l.id === id)!;
+    const pets = { ...blankLine(f.data, 'pets', 'daily', 'FNB'), name: 'Pets' };
+    f.save(saveLine(f.data, line('food'), 5500, '2027-03-25', 'every'));
+    f.save(saveLine(f.data, pets, 300, '2027-02-25', 'month'));
+    f.save(saveLine(f.data, line('pets'), 250, '2027-04-25', 'every'));
+    f.save(dropLine(f.data, line('food'), '2027-05-25', 'every'));
+    f.save(dropLine(f.data, line('fuel'), '2027-02-25', 'month'));
+    f.save(saveLine(f.data, { ...blankLine(f.data, 'gym', 'home', 'FNB'), name: 'Gym' }, 400, '2028-01-25', 'every'));
+    expect(f.entries().map((e) => e.facts.join(' | '))).toEqual([
+      'New in the budget: Gym, R400 a month from January 2028 on',
+      'fuel, February: R0',
+      'Took food out of the budget from May on',
+      'Put Pets back in the budget from April on',
+      'New in the budget: Pets | Pets, February: R300',
+      'food: R6,000 a month is now R5,500 a month from March on',
+    ]);
+    // Each of them can be taken back in one go, the newest first.
+    for (let n = 0; n < 6; n++) f.undo(f.entries().find((e) => e.can === 'undo' && !e.undo)!.ids);
+    expect(changesBetween(start, f.data)).toEqual([]);
   });
 
   it('say what happened to goals and investments', () => {

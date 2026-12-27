@@ -1,9 +1,9 @@
 import { useMemo, useState } from 'react';
 import type { Figures } from '../data/balances.ts';
-import { newId, type Change } from '../data/changes.ts';
+import { blankLine, newId, type Change } from '../data/changes.ts';
 import { POTS, openFrom, potName, potsFor, removeOnce, saveOnce, spread, takenFrom, withPayments, type OnceCost, type OnceDraft, type Pot } from '../data/once.ts';
 import { useStore } from '../data/store.tsx';
-import { addMonths, fullDate, longDate, parts as partsOf } from '../lib/dates.ts';
+import { addMonths, longDate, monthName } from '../lib/dates.ts';
 import { goalsOf, newlyLate } from '../lib/goals.ts';
 import { listOf } from '../lib/labels.ts';
 import { asTyped, parseMoney, r2, rand, randCents } from '../lib/money.ts';
@@ -66,10 +66,7 @@ export function OnceSheet({ cost, payment, figures, month, onClose }: {
   const balanceOk = !isNew || !balance.bad;
 
   const draft = (from: Pot[]): OnceDraft => {
-    const base: Line = cost?.line ?? {
-      id, grp: 'once', slot: 'other', name: '', amount: 0, account, track: 'bill', due_day: null, note: '', last_actual: null, debt_id: null, investment_id: null, archived: false,
-      sort: Math.max(0, ...data.lines.filter((l) => l.grp === 'once').map((l) => l.sort)) + 1,
-    };
+    const base: Line = cost?.line ?? blankLine(data, id, 'once', account);
     return { line: { ...base, name: name.trim(), account, note: note.trim() }, amount: size ?? 0, month: when, parts, pots: from };
   };
   const changesFor = (from: Pot[]): Change[] => {
@@ -120,10 +117,10 @@ export function OnceSheet({ cost, payment, figures, month, onClose }: {
         >
           <MoneyInput value={amount} onChange={setAmount} />
         </Field>
-        <Field label="Which money pays for it?">
+        <Field label="Which month?" hint={isNow ? `From what is in the accounts now, before ${longDate(view.from)}.` : `From the salary of ${longDate(when)}.`}>
           <select value={when} onChange={(e) => setWhen(e.target.value)}>
             {Array.from({ length: MONTHS_AHEAD + 1 }, (_, i) => addMonths(first, i)).map((m) => (
-              <option key={m} value={m}>{m === view.month ? `What we have now, before ${longDate(view.from)}` : `The ${partsOf(m).y === partsOf(view.from).y ? longDate(m) : fullDate(m)} salary`}</option>
+              <option key={m} value={m}>{m === view.month ? `This month, until ${longDate(view.status.end)}` : monthName(m)}</option>
             ))}
           </select>
         </Field>
@@ -184,7 +181,7 @@ export function OnceSheet({ cost, payment, figures, month, onClose }: {
                       <div><button type="button" className="button" onClick={() => setPots(effect.rescue!)}>Do that</button></div>
                     </>
                   ) : (
-                    `${offered.length ? `Even with ${names(offered)} it does not fit. ` : ''}${room !== null && room >= 50 ? `A cost of ${aboutRoom(room)} would. ` : ''}You can also make up for it with less wants or savings in the months after.`
+                    `${offered.length ? `Even with ${names(offered)} it does not fit. ` : ''}${room !== null && room >= 50 ? `A cost of ${aboutRoom(room)} would. ` : ''}You can also make up for it by putting less into miscellaneous or savings in the months after.`
                   )}
                 </div>
               </div>

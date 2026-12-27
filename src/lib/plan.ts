@@ -10,9 +10,18 @@ export function overrideFor(line: Line, month: string, monthLines: MonthLine[]):
   return monthLines.find((m) => m.line_id === line.id && m.month === month);
 }
 
+/**
+ * What a line costs in every pay month without its own amount. That is nothing once it was taken out of the budget:
+ * then it only counts in the months before it went, or in the single month it was for, and those have their own amount.
+ */
+export const normalAmount = (line: Line): number => (line.archived ? 0 : line.amount);
+
 export function plannedFor(line: Line, month: string, monthLines: MonthLine[]): number {
-  return overrideFor(line, month, monthLines)?.amount ?? line.amount;
+  return overrideFor(line, month, monthLines)?.amount ?? normalAmount(line);
 }
+
+/** Whether a line belongs in the budget of a pay month. */
+export const inBudget = (line: Line, month: string, monthLines: MonthLine[]): boolean => !line.archived || plannedFor(line, month, monthLines) > 0;
 
 export interface MonthTotals {
   income: number;
@@ -20,6 +29,17 @@ export interface MonthTotals {
   out: number;
   /** What is left to bring debts down. */
   left: number;
+}
+
+export interface Share {
+  part: number;
+  /** Of the money that comes in, or of everything planned, when that is more than what comes in. */
+  of: 'income' | 'out';
+}
+/** How much of a month's budget an amount takes. Null when there is nothing to compare it with. */
+export function shareOf(amount: number, { income, out }: MonthTotals): Share | null {
+  const whole = Math.max(income, out);
+  return whole > 0 ? { part: amount / whole, of: income >= out ? 'income' : 'out' } : null;
 }
 
 /**
@@ -30,7 +50,7 @@ export function monthTotals(lines: Line[], month: string, monthLines: MonthLine[
   let income = 0;
   let out = 0;
   for (const line of lines) {
-    if (line.archived || line.slot === OVERDRAFT_INTEREST) continue;
+    if (line.slot === OVERDRAFT_INTEREST) continue;
     const amount = plannedFor(line, month, monthLines);
     if (line.grp === 'income') income += amount;
     else out += amount;
