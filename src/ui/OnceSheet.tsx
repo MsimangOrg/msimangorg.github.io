@@ -1,22 +1,18 @@
 import { useMemo, useState } from 'react';
 import type { Figures } from '../data/balances.ts';
 import { blankLine, newId, type Change } from '../data/changes.ts';
-import { POTS, openFrom, potName, potsFor, removeOnce, saveOnce, spread, takenFrom, withPayments, type OnceCost, type OnceDraft, type Pot } from '../data/once.ts';
+import { POTS, openFrom, openPart, potsFor, removeOnce, saveOnce, takenFrom, withPayments, type OnceCost, type OnceDraft, type Pot } from '../data/once.ts';
 import { useStore } from '../data/store.tsx';
-import { addMonths, longDate, monthName } from '../lib/dates.ts';
-import { goalsOf, newlyLate } from '../lib/goals.ts';
-import { listOf } from '../lib/labels.ts';
-import { asTyped, parseMoney, r2, rand, randCents } from '../lib/money.ts';
-import { accountsOf, limitOf } from '../lib/month.ts';
+import { longDate } from '../lib/dates.ts';
+import { asTyped, parseMoney, rand, randCents } from '../lib/money.ts';
+import { accountsOf } from '../lib/month.ts';
 import { outlook, roomFor } from '../lib/outlook.ts';
 import type { Line, Txn } from '../lib/types.ts';
 import { AFTER, BalanceFields, useBalance } from './balance.tsx';
-import { Changes, aboutRoom, missedWords, stateAfter } from './effect.tsx';
-import { Choice, Field, Icon, MoneyInput, RemoveButton, Sheet } from './kit.tsx';
+import { Changes } from './effect.tsx';
+import { Choice, Field, MoneyInput, RemoveButton, Sheet } from './kit.tsx';
+import { MissedNotice, MonthSelect, PartsField, PotsField, ShortNotice, onceEffect } from './once.tsx';
 import { AMOUNT, submit, useSave } from './saving.tsx';
-
-const MONTHS_AHEAD = 24;
-const MOST_PARTS = 12;
 
 /** Adds or changes a once-off cost, and shows what it does to the budget and the debts before it is saved. */
 export function OnceSheet({ cost, payment, figures, month, onClose }: {
@@ -33,20 +29,17 @@ export function OnceSheet({ cost, payment, figures, month, onClose }: {
   const view = useMemo(() => outlook(data, today), [data, today]);
   const [id] = useState(() => cost?.line.id ?? newId());
   const first = openFrom(view, id);
-  const coming = cost?.rows.filter((r) => r.month >= first) ?? [];
-  const behind = (cost?.rows ?? []).filter((r) => r.month < first).reduce((sum, r) => sum + r.amount, 0);
-  const total = payment ? -payment.amount : r2(coming.reduce((sum, r) => sum + r.amount, 0));
+  const was = cost && openPart(data, view, cost);
+  const behind = was?.behind ?? 0;
+  const total = payment ? -payment.amount : was?.amount;
 
   const [name, setName] = useState(cost?.line.name ?? payment?.what ?? '');
   const [amount, setAmount] = useState(total ? asTyped(total) : '');
-  const [when, setWhen] = useState(coming[0]?.month ?? (month && month > first ? month : first));
-  const [parts, setParts] = useState(Math.max(1, coming.length));
+  const [when, setWhen] = useState(was?.month ?? (month && month > first ? month : first));
+  const [parts, setParts] = useState(was?.parts ?? 1);
   const [account, setAccount] = useState(cost?.line.account ?? payment?.account ?? me.account);
   const [note, setNote] = useState(cost?.line.note ?? '');
-  const [pots, setPots] = useState<Pot[]>(() => {
-    const taken = takenFrom(data, coming);
-    return POTS.filter((p) => taken[p] > 0);
-  });
+  const [pots, setPots] = useState<Pot[]>(was?.pots ?? []);
   const [paid, setPaid] = useState(false);
   const [paidOn, setPaidOn] = useState(payment?.on_date ?? today);
   const [paymentId] = useState(() => payment?.id ?? newId());
@@ -78,25 +71,15 @@ export function OnceSheet({ cost, payment, figures, month, onClose }: {
     return [...saved, ...(isNew ? balance.save(row) : [{ do: 'save-txns' as const, rows: [row] }])];
   };
 
+  /** What is ticked already, and these. */
+  const withThese = (more: Pot[]) => POTS.filter((p) => pots.includes(p) || more.includes(p));
   const effect = useMemo(() => {
     if (!amountOk) return null;
-    const look = (from: Pot[]) => stateAfter(data, changesFor(from), today);
-    const before = goalsOf(data, view);
-    const missedIn = (s: ReturnType<typeof look>) => newlyLate(before, goalsOf(s.data, s.view));
-    const after = look(pots);
-    const missed = missedIn(after);
-    // The least that has to come from elsewhere to keep every goal.
-    const rescue = missed.length ? POTS.map((_, i) => POTS.filter((p, n) => n <= i || pots.includes(p))).find((more) => !missedIn(look(more)).length) : undefined;
-    return { ...after, missed, rescue, taken: takenFrom(after.data, after.data.monthLines.filter((m) => m.line_id === id && m.month >= view.month)) };
+    const after = onceEffect({ data, view }, today, (more) => changesFor(withThese(more)));
+    return { ...after, taken: takenFrom(after.data, after.data.monthLines.filter((m) => m.line_id === id && m.month >= view.month)) };
   }, [data, view, today, size, when, parts, account, pots, isPaid, paidOn, found?.id, balance.reading.real, balance.reading.newLimit, balance.counted]);
 
   const most = potsFor(data, view, draft(pots));
-  const offered = POTS.filter((p) => most[p] > 0);
-  const room = effect?.missed.length && !effect.rescue ? roomFor(view, when) : null;
-  const overdraft = data.debts.find((d) => d.kind === 'overdraft');
-  const end = effect && isNow && !isPaid ? effect.view.status.ends.find((e) => e.account === account)?.amount : undefined;
-  const short = end !== undefined && end < -limitOf(data, account);
-  const names = (list: Pot[]) => listOf(list.map((p) => potName(data, p)));
 
   const onSave = () => {
     setTried(true);
@@ -118,19 +101,9 @@ export function OnceSheet({ cost, payment, figures, month, onClose }: {
           <MoneyInput value={amount} onChange={setAmount} />
         </Field>
         <Field label="Which month?" hint={isNow ? `From what is in the accounts now, before ${longDate(view.from)}.` : `From the salary of ${longDate(when)}.`}>
-          <select value={when} onChange={(e) => setWhen(e.target.value)}>
-            {Array.from({ length: MONTHS_AHEAD + 1 }, (_, i) => addMonths(first, i)).map((m) => (
-              <option key={m} value={m}>{m === view.month ? `This month, until ${longDate(view.status.end)}` : monthName(m)}</option>
-            ))}
-          </select>
+          <MonthSelect value={when} first={first} view={view} onChange={setWhen} />
         </Field>
-        <Field label="All at once, or in parts?">
-          <select value={parts} onChange={(e) => setParts(Number(e.target.value))}>
-            {Array.from({ length: MOST_PARTS }, (_, i) => i + 1).map((n) => (
-              <option key={n} value={n}>{n === 1 ? 'All at once' : `In ${n} monthly parts${amountOk ? partSize(size, n) : ''}`}</option>
-            ))}
-          </select>
-        </Field>
+        <PartsField value={parts} size={size} onChange={setParts} />
         <Choice label="Account" value={account} onChange={setAccount} options={accountsOf(data).map((a) => ({ value: a, label: a }))} />
         {!cost && isNow && parts === 1 && (
           <label className="check">
@@ -154,47 +127,20 @@ export function OnceSheet({ cost, payment, figures, month, onClose }: {
           </>
         )}
 
-        {amountOk && offered.length > 0 && (
-          <fieldset className="field pots">
-            <legend>Take some of it from</legend>
-            <small>Tick nothing, and it all comes out of the extra for your debts.</small>
-            {offered.map((p) => (
-              <label key={p} className="check">
-                <input type="checkbox" checked={pots.includes(p)} onChange={(e) => setPots(e.target.checked ? [...pots, p] : pots.filter((x) => x !== p))} />
-                <span>{potName(data, p)}</span>
-                <span className="num soft">{pots.includes(p) ? <b>{rand(effect?.taken[p] ?? 0)}</b> : `up to ${rand(most[p])}`}</span>
-              </label>
-            ))}
-          </fieldset>
-        )}
+        {amountOk && <PotsField most={most} pots={pots} taken={effect?.taken} onChange={setPots} />}
 
         {effect && (
           <>
             {effect.missed.length > 0 && (
-              <div className="notice warn-box" role="status">
-                <Icon name="warn" />
-                <div className="grow">
-                  <b>{missedWords(effect.missed)}</b>{' '}
-                  {effect.rescue ? (
-                    <>
-                      Take it from {names(effect.rescue)} first, and every goal stays on time.
-                      <div><button type="button" className="button" onClick={() => setPots(effect.rescue!)}>Do that</button></div>
-                    </>
-                  ) : (
-                    `${offered.length ? `Even with ${names(offered)} it does not fit. ` : ''}${room !== null && room >= 50 ? `A cost of ${aboutRoom(room)} would. ` : ''}You can also make up for it by putting less into miscellaneous or savings in the months after.`
-                  )}
-                </div>
-              </div>
+              <MissedNotice
+                missed={effect.missed}
+                rescue={effect.rescue && withThese(effect.rescue)}
+                offered={POTS.filter((p) => most[p] > 0)}
+                room={effect.rescue ? null : roomFor(view, when)}
+                onRescue={setPots}
+              />
             )}
-            {short && (
-              <div className="notice warn-box" role="status">
-                <Icon name="warn" />
-                <p className="grow">
-                  <b>{account} does not have enough for this before {longDate(view.from)}.</b>{' '}
-                  {overdraft && overdraft.account !== account ? `Pay it from ${overdraft.account} if you can.` : 'Let a later salary pay for it if you can.'}
-                </p>
-              </div>
-            )}
+            {isNow && !isPaid && <ShortNotice account={account} after={effect} />}
             <Changes before={{ data, view }} after={effect} month={when} once />
           </>
         )}
@@ -212,9 +158,4 @@ export function OnceSheet({ cost, payment, figures, month, onClose }: {
       </form>
     </Sheet>
   );
-}
-
-function partSize(size: number, n: number): string {
-  const [first] = spread(size, n);
-  return r2(first * n) === size && Number.isInteger(first) ? ` of ${rand(first)}` : ` of about ${rand(size / n)}`;
 }

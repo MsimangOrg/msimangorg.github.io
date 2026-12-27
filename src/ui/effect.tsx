@@ -1,7 +1,7 @@
 import { useMemo } from 'react';
 import { applyChange, type Change } from '../data/changes.ts';
 import { useStore } from '../data/store.tsx';
-import { fullDate, longDate, parts, shortDate } from '../lib/dates.ts';
+import { fullDate, longDate, monthName, parts, shortDate } from '../lib/dates.ts';
 import { goalsOf, isDebtGoal, newlyLate, type Goal } from '../lib/goals.ts';
 import { listOf } from '../lib/labels.ts';
 import { mask, rand, unhidden } from '../lib/money.ts';
@@ -42,6 +42,7 @@ function rowsFor(before: State, after: State, month: string | null, once: boolea
     if ((from === null && to === null) || (from === to && !always)) return;
     rows.push({ label, from: from ?? '\u2013', to: to ?? '\u2013', bad });
   };
+  const inMonth = month && `in ${monthName(month, month)}`;
   const planned = (test: (l: Line) => boolean) => ({ data }: State) =>
     rand(data.lines.filter(test).reduce((sum, l) => sum + plannedFor(l, month!, data.monthLines), 0));
 
@@ -49,12 +50,12 @@ function rowsFor(before: State, after: State, month: string | null, once: boolea
     add('Left for food, transport and daily costs', ({ view }) => rand(view.status.daily.safe));
     add(`Left to use on ${longDate(before.view.status.end)}`, ({ view }) => (view.status.sum ? rand(view.status.sum.end) : null), { always: once });
   } else if (month) {
-    add('Left for the debts that month', ({ data }) => rand(monthTotals(data.lines, month, data.monthLines).left), { always: once });
+    add(`Left for the debts ${inMonth}`, ({ data }) => rand(monthTotals(data.lines, month, data.monthLines).left), { always: once });
     if (once) add('Food, transport and daily costs', planned(isDaily));
   }
   if (once) {
-    add('Miscellaneous that month', planned((l) => l.grp === 'wants'));
-    add('Saved that month', planned((l) => l.grp === 'saving'), { always: true });
+    add(`Miscellaneous ${inMonth}`, planned((l) => l.grp === 'wants'));
+    add(`Saved ${inMonth}`, planned((l) => l.grp === 'saving'), { always: true });
   }
 
   const limits = ({ data, view }: State) => limitSteps(view.plan ?? { months: [] }, data.debts.find((d) => d.kind === 'overdraft')?.credit_limit ?? null);

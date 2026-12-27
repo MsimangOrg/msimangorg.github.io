@@ -90,6 +90,20 @@ export function spread(amount: number, parts: number): number[] {
 
 /** The first pay month in which a cost can still change. A part that is paid stays as it was. */
 export const openFrom = (view: Outlook, lineId: string): string => (view.status.lines.some((s) => s.line.id === lineId && s.done) ? view.from : view.month);
+/** What is paid or behind you is only there to look back at. */
+export const canChange = (view: Outlook, cost: OnceCost): boolean => cost.rows.some((r) => r.month >= openFrom(view, cost.line.id));
+
+/** The part of a cost that is still to come, which is what the forms change, and how much of it is behind you. */
+export function openPart(data: Data, view: Outlook, cost: OnceCost): Omit<OnceDraft, 'line'> & { behind: number } {
+  const from = openFrom(view, cost.line.id);
+  const sum = (rows: MonthLine[]) => r2(rows.reduce((total, r) => total + r.amount, 0));
+  const open = cost.rows.filter((r) => r.month >= from);
+  const taken = takenFrom(data, open);
+  return {
+    amount: sum(open), month: open[0]?.month ?? from, parts: Math.max(1, open.length),
+    pots: POTS.filter((p) => taken[p] > 0), behind: sum(cost.rows.filter((r) => r.month < from)),
+  };
+}
 
 const setMonths = (data: Data, rows: MonthAmount[]): Data => applyChange(data, { do: 'set-months', rows });
 
@@ -160,6 +174,23 @@ export function saveOnce(data: Data, view: Outlook, draft: OnceDraft): Change[] 
 export function removeOnce(data: Data, view: Outlook, cost: OnceCost): Change[] {
   const changes = monthChanges(data, clearCost(data, view, cost.line.id));
   return cost.rows.some((r) => r.month < openFrom(view, cost.line.id)) ? changes : [...changes, { do: 'save-line', line: { ...cost.line, archived: true } }];
+}
+
+/**
+ * Everything that changes when several costs are added, edited or taken off together. What other lines gave up for
+ * them is given back first. Then each takes what it needs from what the ones before it left.
+ */
+export function saveOnces(data: Data, view: Outlook, drafts: OnceDraft[], gone: OnceCost[] = []): Change[] {
+  const lines: Change[] = [];
+  let next = data;
+  const run = (changes: Change[]) => {
+    lines.push(...changes.filter((c) => c.do === 'save-line'));
+    next = changes.reduce(applyChange, next);
+  };
+  for (const cost of gone) run(removeOnce(next, view, cost));
+  for (const draft of drafts) next = clearCost(next, view, draft.line.id);
+  for (const draft of drafts) run(saveOnce(next, view, draft));
+  return [...lines, ...monthChanges(data, next)];
 }
 
 /* ---------- when it is paid in another month than planned ---------- */

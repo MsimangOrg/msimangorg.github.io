@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { applyChange, blankLine, dropLine, newId, saveLine, type Change, type Span } from '../data/changes.ts';
+import { applyChange, dropLine, saveLine, type Change, type Span } from '../data/changes.ts';
 import { useStore } from '../data/store.tsx';
 import { monthName, shortDate } from '../lib/dates.ts';
 import { GROUPS, dueDate, lineName, shareWords } from '../lib/labels.ts';
@@ -9,25 +9,18 @@ import { OVERDRAFT_INTEREST, inBudget, monthTotals, overrideFor, plannedFor, sha
 import type { Data, Group, Line } from '../lib/types.ts';
 import { Effect } from './effect.tsx';
 import { FIXED, IntoSelect, SpanChoice } from './forms.tsx';
-import { Choice, Icon, MoneyInput, Sheet } from './kit.tsx';
+import { AddItem, ItemRow, Together, useItems, type Typed } from './items.tsx';
+import { Choice, Sheet } from './kit.tsx';
 import { AMOUNT, submit, useSave } from './saving.tsx';
-
-/** What someone changed about one item. What is not in here is as it was. */
-interface Typed {
-  name?: string;
-  amount?: string;
-  account?: string;
-  into?: string | null;
-  gone?: boolean;
-}
 
 const linesOf = (data: Data, group: Group, month: string) => data.lines.filter((l) => l.grp === group && l.slot !== OVERDRAFT_INTEREST && inBudget(l, month, data.monthLines));
 const totalOf = (data: Data, group: Group, month: string) => linesOf(data, group, month).reduce((sum, l) => sum + plannedFor(l, month, data.monthLines), 0);
 
 /** One part of the budget with all its items in one form: what they cost, what they are called, new ones and ones that go. */
 export function GroupSheet({ group, month, onClose }: { group: Group; month: string; onClose: () => void }) {
-  const { data, me } = useStore();
+  const { data } = useStore();
   const { busy, save } = useSave(onClose);
+  const { typed, fresh, open, setOpen, change, add, takeAway } = useItems<Typed & { into?: string | null }>(group);
   const here = linesOf(data, group, month);
   const ownAmount = (line: Line) => {
     const own = overrideFor(line, month, data.monthLines);
@@ -35,19 +28,9 @@ export function GroupSheet({ group, month, onClose }: { group: Group; month: str
   };
   // Where this month has its own amounts, a change is probably meant for this month too.
   const [span, setSpan] = useState<Span>(here.some((l) => ownAmount(l) !== null) ? 'month' : 'every');
-  const [typed, setTyped] = useState<Record<string, Typed>>({});
-  const [added, setAdded] = useState<string[]>([]);
-  const [open, setOpen] = useState<string | null>(null);
   const [tried, setTried] = useState(false);
-  const change = (id: string, patch: Typed) => setTyped((all) => ({ ...all, [id]: { ...all[id], ...patch } }));
   const name = monthName(month, month);
-  const title = GROUPS.find((g) => g.id === group)!.name;
 
-  // While they are being saved, the new ones are already among the others.
-  const fresh = added.filter((id) => !data.lines.some((l) => l.id === id)).map((id, i): Line => {
-    const line = blankLine(data, id, group, me.account);
-    return { ...line, sort: line.sort + i };
-  });
   const items = [...here, ...fresh].map((line) => {
     const t = typed[line.id] ?? {};
     const isNew = fresh.includes(line);
@@ -81,7 +64,7 @@ export function GroupSheet({ group, month, onClose }: { group: Group; month: str
   };
 
   return (
-    <Sheet title={title} onClose={onClose}>
+    <Sheet title={GROUPS.find((g) => g.id === group)!.name} onClose={onClose}>
       <form onSubmit={submit(onSave)}>
         <SpanChoice value={span} onChange={setSpan} month={month} />
         <ul className="rows edit">
@@ -89,65 +72,37 @@ export function GroupSheet({ group, month, onClose }: { group: Group; month: str
             const own = ownAmount(line);
             const due = group === 'income' ? null : dueDate(line, month);
             const facts = [next.account, due && `due ${shortDate(due)}`, !line.archived && own !== null && (span === 'month' ? `normally ${rand(line.amount)}` : `${rand(own)} in ${name} only`)];
-            const shown = next.name === line.name ? lineName(line, data) : next.name;
-            if (gone) {
-              return (
-                <li key={line.id} className="item">
-                  <div className="edit-row">
-                    <span className="grow"><span className="name past">{shown}</span><span className="sub">{span === 'month' ? `Not in ${name}` : `Goes out from ${name} on`}</span></span>
-                    <button type="button" className="link" onClick={() => change(line.id, { gone: false })}>Put it back</button>
-                  </div>
-                </li>
-              );
-            }
             return (
-              <li key={line.id} className="item">
-                <div className="edit-row">
-                  {open === line.id ? (
-                    <input className="grow" aria-label="Name" placeholder="Name" value={called} maxLength={60} autoFocus={isNew} onChange={(e) => change(line.id, { name: e.target.value })} />
-                  ) : (
-                    <button type="button" className="grow rename" aria-label={`Change ${shown || 'the new item'}`} onClick={() => setOpen(line.id)}>
-                      <span className="name">{shown || 'New item'}<Icon name="type" size={16} /></span>
-                      <span className="sub">{facts.filter(Boolean).join(', ')}</span>
-                    </button>
-                  )}
-                  <MoneyInput label={`Amount for ${shown || 'the new item'}`} value={text} onChange={(amount) => change(line.id, { amount })} />
-                </div>
-                {tried && bad && <p className="small bad" role="alert">{bad}</p>}
-                {open === line.id && (
-                  <div className="item-edit">
-                    <Choice label="Account" value={next.account} onChange={(account) => change(line.id, { account })} options={accountsOf(data).map((a) => ({ value: a, label: a }))} />
-                    {group === 'saving' && <IntoSelect value={next.investment_id} was={line.investment_id} onChange={(into) => change(line.id, { into })} />}
-                    {!FIXED.has(line.slot) && line.debt_id === null && (
-                      <button type="button" className="link bad" onClick={() => (isNew ? setAdded(added.filter((id) => id !== line.id)) : change(line.id, { gone: true }))}>
-                        {isNew ? 'Take it away again' : span === 'month' ? `Leave it out of ${name}` : `Take it out from ${name} on`}
-                      </button>
-                    )}
-                  </div>
+              <ItemRow
+                key={line.id}
+                shown={next.name === line.name ? lineName(line, data) : next.name}
+                name={called}
+                facts={facts.filter(Boolean).join(', ')}
+                amount={text}
+                isNew={isNew}
+                open={open === line.id}
+                gone={gone ? (span === 'month' ? `Not in ${name}` : `Goes out from ${name} on`) : null}
+                bad={tried ? bad : null}
+                onOpen={() => setOpen(line.id)}
+                onChange={(patch) => change(line.id, patch)}
+              >
+                <Choice label="Account" value={next.account} onChange={(account) => change(line.id, { account })} options={accountsOf(data).map((a) => ({ value: a, label: a }))} />
+                {group === 'saving' && <IntoSelect value={next.investment_id} was={line.investment_id} onChange={(into) => change(line.id, { into })} />}
+                {!FIXED.has(line.slot) && line.debt_id === null && (
+                  <button type="button" className="link bad" onClick={() => (isNew ? takeAway(line.id) : change(line.id, { gone: true }))}>
+                    {isNew ? 'Take it away again' : span === 'month' ? `Leave it out of ${name}` : `Take it out from ${name} on`}
+                  </button>
                 )}
-              </li>
+              </ItemRow>
             );
           })}
         </ul>
         {group === 'loans' ? (
           <p className="small soft" style={{ margin: '10px 0' }}>These are the instalments. What is owed, extra payments and new loans are under <a href="#/loans">Loans</a>.</p>
         ) : (
-          <button
-            type="button"
-            className="link add"
-            onClick={() => {
-              const id = newId();
-              setAdded([...added, id]);
-              setOpen(id);
-            }}
-          >
-            <Icon name="plus" size={20} />Add an item
-          </button>
+          <AddItem onClick={add} />
         )}
-        <div className="between total" role="status">
-          <span><b>Together in {name}</b><small>{[share && shareWords(share), total !== was && `it was ${rand(was)}`].filter(Boolean).join(', ')}</small></span>
-          <strong className="num">{rand(total)}</strong>
-        </div>
+        <Together month={month} total={total} words={[share && shareWords(share), total !== was && `it was ${rand(was)}`]} />
         {changes.length > 0 && <Effect changes={changes} month={month} />}
         <div className="actions"><button className="button" disabled={busy}>{busy ? 'Saving…' : 'Save'}</button></div>
       </form>
