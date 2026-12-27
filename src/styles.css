@@ -366,6 +366,7 @@ td strong { font-weight: 700; }
 .item.off .name, .item.off .amount { color: var(--ink-3); text-decoration: line-through; }
 .item > .link { padding: 8px 0 0; }
 .item-edit .field { margin-top: 10px; }
+.item-edit .field select { margin-top: 0; }
 .item .meter { margin: 10px 0 6px; }
 .item .plain { margin-top: 8px; border-top: 1px solid var(--line); }
 .item .plain .row { min-height: 44px; font-size: .9375rem; }

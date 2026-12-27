@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { applyChange, dropLine, type Change } from '../src/data/changes.ts';
-import { leftOpen, onceCosts, openFrom, potName, potsFor, removeOnce, saveOnce, settleOpen, spread, stillComing, takenFrom, withPayments, type OnceDraft, type Pot } from '../src/data/once.ts';
+import { canChange, leftOpen, onceCosts, openFrom, openPart, potName, potsFor, removeOnce, saveOnce, saveOnces, settleOpen, spread, stillComing, takenFrom, withPayments, type OnceDraft, type Pot } from '../src/data/once.ts';
 import { r2 } from '../src/lib/money.ts';
 import { outlook, roomFor } from '../src/lib/outlook.ts';
 import { inBudget, monthTotals, plannedFor } from '../src/lib/plan.ts';
@@ -171,6 +171,67 @@ describe('changing your mind', () => {
     expect([NOW, FEB, MAR].map((m) => planned(next, 'tyres', m))).toEqual([500, 1700, 0]);
     const off = after(data, removeOnce(data, view, onceCosts(data)[0]));
     expect(onceCosts(off)[0].rows.map((r) => r.month)).toEqual([NOW]);
+  });
+});
+
+describe('changing the whole list together', () => {
+  const glasses = { ...tyres, id: 'glasses', name: 'Glasses', sort: 7 };
+  const wants = (data: Data, month: string) => planned(data, 'w1', month) + planned(data, 'w2', month);
+  const saveAll = (data: Data, drafts: OnceDraft[], gone: string[] = []) => saveOnces(data, outlook(data, TODAY), drafts, onceCosts(data).filter((c) => gone.includes(c.line.id)));
+
+  it('saves new, changed and removed costs in one go', () => {
+    const data = add(add(family()), { line: glasses, amount: 900, month: MAR });
+    const course = { ...tyres, id: 'course', name: 'Course', sort: 8 };
+    const changes = saveAll(data, [draft({ line: { ...tyres, name: 'Four tyres' }, amount: 3000, month: APR }), draft({ line: course, amount: 1200, month: NOW, parts: 3 })], ['glasses']);
+    // The lines come first, because an amount needs a line to belong to. All amounts are one change.
+    expect(changes.map((c) => c.do)).toEqual(['save-line', 'save-line', 'save-line', 'set-months']);
+    const next = after(data, changes);
+    expect(onceCosts(next).map((c) => [c.line.name, ...c.rows.map((r) => `${r.month} ${r.amount}`)])).toEqual([
+      ['Course', `${NOW} 400`, `${FEB} 400`, `${MAR} 400`],
+      ['Four tyres', `${APR} 3000`],
+    ]);
+  });
+
+  it('is the same as saving them one by one', () => {
+    const data = family();
+    const drafts = [draft({ amount: 700, pots: ['wants'] }), draft({ line: glasses, amount: 1000, pots: ['wants', 'saving'] })];
+    const single = drafts.reduce((d, one) => add(d, one), data);
+    const places = (d: Data) => d.monthLines.map((m) => `${m.line_id} ${m.month} ${m.amount} ${JSON.stringify(Object.entries(m.taken ?? {}).sort())}`).sort();
+    expect(places(after(data, saveAll(data, drafts)))).toEqual(places(single));
+  });
+
+  it('gives back what other lines gave up before anything is taken again', () => {
+    // 1,000 of wants in the month: the first cost took 700, so 300 were left for the second.
+    const both = add(add(family(), { amount: 700, pots: ['wants'] }), { line: glasses, amount: 1000, pots: ['wants'] });
+    const share = (data: Data, id: string) => takenFrom(data, onceCosts(data).find((c) => c.line.id === id)!.rows).wants;
+    expect([share(both, 'tyres'), share(both, 'glasses')]).toEqual([700, 300]);
+    const swapped = after(both, saveAll(both, [draft({ line: glasses, amount: 800, pots: ['wants'] }), draft({ amount: 700, pots: ['wants'] })]));
+    expect([share(swapped, 'glasses'), share(swapped, 'tyres'), wants(swapped, FEB)]).toEqual([800, 200, 0]);
+    // The one that goes leaves its money to the other.
+    const one = after(both, saveAll(both, [draft({ line: glasses, amount: 1000, pots: ['wants'] })], ['tyres']));
+    expect([share(one, 'glasses'), wants(one, FEB)]).toEqual([1000, 0]);
+    // A cost that nobody touched keeps what it took.
+    const touched = after(both, saveAll(both, [draft({ amount: 100, pots: ['wants'] })]));
+    expect([share(touched, 'tyres'), share(touched, 'glasses'), wants(touched, FEB)]).toEqual([100, 300, 600]);
+  });
+
+  it('leaves no trace of costs that were added and taken off again', () => {
+    const data = family();
+    const both = after(data, saveAll(data, [draft({ amount: 4000, parts: 2, pots: ['surprises', 'wants', 'saving'] }), draft({ line: glasses, amount: 5000, month: MAR, pots: ['saving'] })]));
+    expect(after(both, saveAll(both, [], ['tyres', 'glasses'])).monthLines).toEqual([]);
+    expect(saveAll(data, [])).toEqual([]);
+  });
+
+  it('knows what can still change of a cost', () => {
+    const data = add(family(), { month: NOW, amount: 1500, parts: 3, pots: ['wants'] });
+    const [cost] = onceCosts(data);
+    expect(openPart(data, outlook(data, TODAY), cost)).toEqual({ amount: 1500, month: NOW, parts: 3, pots: ['wants'], behind: 0 });
+    expect(openPart(data, outlook(data, '2027-02-26'), cost)).toEqual({ amount: 1000, month: FEB, parts: 2, pots: ['wants'], behind: 500 });
+    expect(canChange(outlook(data, '2027-02-26'), cost)).toBe(true);
+    expect(canChange(outlook(data, '2027-04-26'), cost)).toBe(false);
+    // Paid this month: that part is behind you too.
+    const paid = applyChange(data, { do: 'add-txns', rows: [txn('FNB', TODAY, -500, 'tyres')] });
+    expect(openPart(paid, outlook(paid, TODAY), onceCosts(paid)[0])).toMatchObject({ amount: 1000, month: FEB, parts: 2, behind: 500 });
   });
 });
 

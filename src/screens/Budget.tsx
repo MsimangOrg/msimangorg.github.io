@@ -1,5 +1,5 @@
 import { useMemo, useState, type ReactNode } from 'react';
-import { POTS, onceCosts, openFrom, potName, takenFrom, type OnceCost } from '../data/once.ts';
+import { POTS, canChange, onceCosts, openFrom, potName, takenFrom, type OnceCost } from '../data/once.ts';
 import { useStore } from '../data/store.tsx';
 import { addDays, addMonths, longDate, monthSpan, shortDate } from '../lib/dates.ts';
 import { goalsOf } from '../lib/goals.ts';
@@ -14,6 +14,7 @@ import { LineSheet } from '../ui/forms.tsx';
 import { GroupSheet } from '../ui/GroupSheet.tsx';
 import { Icon, Meter } from '../ui/kit.tsx';
 import { MonthPicker } from '../ui/MonthPicker.tsx';
+import { OnceListSheet } from '../ui/OnceListSheet.tsx';
 import { OnceSheet } from '../ui/OnceSheet.tsx';
 
 /** `show` is "now" for someone who has to look at this month. */
@@ -67,14 +68,14 @@ export function Budget({ show }: { show: string | null }) {
           <p className="small soft" style={{ marginTop: 10 }}>Tap Edit to change a part of the budget, or tap one item. Before you save, you see what it does to every goal.</p>
         </section>
         <div className="columns">
-          <OnceOff view={view} month={month} totals={totals} paid={paidWords('once')} onOpen={setOnce} />
+          <OnceOff view={view} month={month} totals={totals} paid={paidWords('once')} onOpen={setOnce} onEdit={() => setEdit('once')} />
           {GROUPS.filter((g) => g.id !== 'passthrough' && g.id !== 'once').map((g) => {
             const lines = data.lines.filter((l) => l.grp === g.id && l.slot !== OVERDRAFT_INTEREST && inBudget(l, month, data.monthLines));
             const total = lines.reduce((sum, l) => sum + plannedFor(l, month, data.monthLines), 0);
             return (
               <section key={g.id} className="group">
                 <GroupHead name={g.name} total={total} totals={g.id === 'income' ? null : totals} paid={paidWords(g.id)}>
-                  <button className="link edit-link" aria-label={`Edit ${g.name}`} onClick={() => setEdit(g.id)}><Icon name="type" size={18} />Edit</button>
+                  <EditButton name={g.name} onClick={() => setEdit(g.id)} />
                 </GroupHead>
                 {!lines.length && <p className="soft" style={{ paddingBottom: 12 }}>Nothing here in this month. Tap Edit to add something.</p>}
                 <ul className="rows">
@@ -119,7 +120,7 @@ export function Budget({ show }: { show: string | null }) {
         </p>
       </main>
       {open && <LineSheet line={open} month={month} onClose={() => setOpen(null)} />}
-      {edit && <GroupSheet group={edit} month={month} onClose={() => setEdit(null)} />}
+      {edit === 'once' ? <OnceListSheet month={month} onClose={() => setEdit(null)} /> : edit && <GroupSheet group={edit} month={month} onClose={() => setEdit(null)} />}
       {once && <OnceSheet cost={once === 'new' ? undefined : once} month={month} onClose={() => setOnce(null)} />}
     </>
   );
@@ -146,9 +147,11 @@ function GroupHead({ name, total, totals, paid, children }: {
   );
 }
 
+const EditButton = ({ name, onClick }: { name: string; onClick: () => void }) => <button className="link edit-link" aria-label={`Edit ${name}`} onClick={onClick}><Icon name="type" size={18} />Edit</button>;
+
 /* ---------- what does not come every month ---------- */
 
-function OnceOff({ view, month, totals, paid, onOpen }: { view: Outlook; month: string; totals: MonthTotals; paid: string; onOpen: (cost: OnceCost | 'new') => void }) {
+function OnceOff({ view, month, totals, paid, onOpen, onEdit }: { view: Outlook; month: string; totals: MonthTotals; paid: string; onOpen: (cost: OnceCost | 'new') => void; onEdit: () => void }) {
   const { data } = useStore();
   const costs = onceCosts(data);
   const here = costs.filter((c) => c.rows.some((r) => r.month === month));
@@ -157,8 +160,7 @@ function OnceOff({ view, month, totals, paid, onOpen }: { view: Outlook; month: 
   const now = here.flatMap((c) => c.rows.filter((r) => r.month === month));
 
   const row = (c: OnceCost, facts: (string | false)[], amount: number) => {
-    // What is paid or behind you is only there to look back at.
-    const canChange = c.rows.some((r) => r.month >= openFrom(view, c.line.id));
+    const opens = canChange(view, c);
     const inside = (
       <>
         <span className="grow">
@@ -166,15 +168,17 @@ function OnceOff({ view, month, totals, paid, onOpen }: { view: Outlook; month: 
           <span className="sub">{facts.filter(Boolean).join(', ')}{c.line.note && `. ${c.line.note}`}</span>
         </span>
         <span className="amount num">{randCents(amount)}</span>
-        {canChange && <Icon name="next" size={20} />}
+        {opens && <Icon name="next" size={20} />}
       </>
     );
-    return <li key={c.line.id}>{canChange ? <button className="row" onClick={() => onOpen(c)}>{inside}</button> : <div className="row">{inside}</div>}</li>;
+    return <li key={c.line.id}>{opens ? <button className="row" onClick={() => onOpen(c)}>{inside}</button> : <div className="row">{inside}</div>}</li>;
   };
 
   return (
     <section className="group">
-      <GroupHead name="Once-off costs" total={sum(now)} totals={sum(now) > 0 ? totals : null} paid={sum(now) > 0 ? paid : ''} />
+      <GroupHead name="Once-off costs" total={sum(now)} totals={sum(now) > 0 ? totals : null} paid={sum(now) > 0 ? paid : ''}>
+        {costs.some((c) => canChange(view, c)) && <EditButton name="Once-off costs" onClick={onEdit} />}
+      </GroupHead>
       <p className="small soft">What does not come every month, like a car service, a licence or a burst tyre.</p>
       {here.length > 0 && (
         <ul className="rows">
