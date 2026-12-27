@@ -49,7 +49,7 @@ const sameClock = <T extends { created_at: string }>(row: T): T => ({ ...row, cr
 
 async function budget(since: string | null, again = true): Promise<Data | null> {
   const found = await need<Data | null>(db.rpc('budget', { since }));
-  if (found) return { ...found, balances: found.balances.map(sameClock), txns: found.txns.map(sameClock) };
+  if (found) return { ...found, balances: found.balances.map(sameClock), txns: found.txns.map(sameClock), investmentValues: found.investmentValues.map(sameClock) };
   // Not let in: signed out from another device, or the sign-in code is still to come. Asking for
   // a new pass tells which one, and the screen that belongs to it follows by itself.
   const { data, error } = await db.auth.refreshSession();

@@ -204,7 +204,10 @@ describe('sorting', () => {
     expect(sort('Checkers Sixty60 Cape Town')).toBe('food');
     expect(sort('Dl*Uber')).toBe('ride');
     expect(sort('Uber Eats')).toBe('eat');
-    expect(sort('Credit Voucher Vouch Mrd', 50)).toBe('eat');
+    // Mr D brings the groceries, unless the name says which takeaway it was.
+    expect(sort('Mr D Cape Town')).toBe('food');
+    expect(sort('Credit Voucher Vouch Mrd', 50)).toBe('food');
+    expect(sort('Mr D Kfc Sampletown')).toBe('eat');
     expect(sort('Payment 1Day Cr - Payroll', 900, 'FNB')).toBe('pay');
   });
 

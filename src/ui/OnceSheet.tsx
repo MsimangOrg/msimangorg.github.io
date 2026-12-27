@@ -1,24 +1,22 @@
 import { useMemo, useState } from 'react';
 import type { Figures } from '../data/balances.ts';
-import { applyChange, newId, type Change } from '../data/changes.ts';
+import { newId, type Change } from '../data/changes.ts';
 import { POTS, openFrom, potName, potsFor, removeOnce, saveOnce, spread, takenFrom, withPayments, type OnceCost, type OnceDraft, type Pot } from '../data/once.ts';
 import { useStore } from '../data/store.tsx';
-import { addMonths, fullDate, longDate, parts as partsOf, shortDate } from '../lib/dates.ts';
+import { addMonths, fullDate, longDate, parts as partsOf } from '../lib/dates.ts';
+import { goalsOf, newlyLate } from '../lib/goals.ts';
 import { listOf } from '../lib/labels.ts';
-import { asTyped, mask, parseMoney, r2, rand, randCents, unhidden } from '../lib/money.ts';
-import { accountsOf, isDaily } from '../lib/month.ts';
-import { outlook, payoffDates, roomFor, type Outlook } from '../lib/outlook.ts';
-import { monthTotals, plannedFor, suggestedLimit } from '../lib/plan.ts';
-import type { Data, Line, Txn } from '../lib/types.ts';
+import { asTyped, parseMoney, r2, rand, randCents } from '../lib/money.ts';
+import { accountsOf, limitOf } from '../lib/month.ts';
+import { outlook, roomFor } from '../lib/outlook.ts';
+import type { Line, Txn } from '../lib/types.ts';
 import { AFTER, BalanceFields, useBalance } from './balance.tsx';
+import { Changes, aboutRoom, missedWords, stateAfter } from './effect.tsx';
 import { Choice, Field, Icon, MoneyInput, RemoveButton, Sheet } from './kit.tsx';
 import { AMOUNT, submit, useSave } from './saving.tsx';
 
 const MONTHS_AHEAD = 24;
 const MOST_PARTS = 12;
-
-/** Rounded down, because it is an estimate and must never promise too much. */
-export const aboutRoom = (room: number): string => `about ${rand(Math.floor(room / 50) * 50)}`;
 
 /** Adds or changes a once-off cost, and shows what it does to the budget and the debts before it is saved. */
 export function OnceSheet({ cost, payment, figures, month, onClose }: {
@@ -69,7 +67,7 @@ export function OnceSheet({ cost, payment, figures, month, onClose }: {
 
   const draft = (from: Pot[]): OnceDraft => {
     const base: Line = cost?.line ?? {
-      id, grp: 'once', slot: 'other', name: '', amount: 0, account, track: 'bill', due_day: null, note: '', last_actual: null, debt_id: null, archived: false,
+      id, grp: 'once', slot: 'other', name: '', amount: 0, account, track: 'bill', due_day: null, note: '', last_actual: null, debt_id: null, investment_id: null, archived: false,
       sort: Math.max(0, ...data.lines.filter((l) => l.grp === 'once').map((l) => l.sort)) + 1,
     };
     return { line: { ...base, name: name.trim(), account, note: note.trim() }, amount: size ?? 0, month: when, parts, pots: from };
@@ -85,23 +83,22 @@ export function OnceSheet({ cost, payment, figures, month, onClose }: {
 
   const effect = useMemo(() => {
     if (!amountOk) return null;
-    const look = (from: Pot[]) => {
-      const next = changesFor(from).reduce(applyChange, data);
-      return { data: next, view: outlook(next, today) };
-    };
+    const look = (from: Pot[]) => stateAfter(data, changesFor(from), today);
+    const before = goalsOf(data, view);
+    const missedIn = (s: ReturnType<typeof look>) => newlyLate(before, goalsOf(s.data, s.view));
     const after = look(pots);
-    const slips = view.plan?.onTime === true && after.view.plan?.onTime === false;
-    // The least that has to come from elsewhere to keep the loans on their date.
-    const rescue = slips ? POTS.map((_, i) => POTS.filter((p, n) => n <= i || pots.includes(p))).find((more) => look(more).view.plan?.onTime) : undefined;
-    return { ...after, slips, rescue, taken: takenFrom(after.data, after.data.monthLines.filter((m) => m.line_id === id && m.month >= view.month)) };
+    const missed = missedIn(after);
+    // The least that has to come from elsewhere to keep every goal.
+    const rescue = missed.length ? POTS.map((_, i) => POTS.filter((p, n) => n <= i || pots.includes(p))).find((more) => !missedIn(look(more)).length) : undefined;
+    return { ...after, missed, rescue, taken: takenFrom(after.data, after.data.monthLines.filter((m) => m.line_id === id && m.month >= view.month)) };
   }, [data, view, today, size, when, parts, account, pots, isPaid, paidOn, found?.id, balance.reading.real, balance.reading.newLimit, balance.counted]);
 
   const most = potsFor(data, view, draft(pots));
   const offered = POTS.filter((p) => most[p] > 0);
-  const room = effect?.slips && !effect.rescue ? roomFor(view, when) : null;
+  const room = effect?.missed.length && !effect.rescue ? roomFor(view, when) : null;
   const overdraft = data.debts.find((d) => d.kind === 'overdraft');
   const end = effect && isNow && !isPaid ? effect.view.status.ends.find((e) => e.account === account)?.amount : undefined;
-  const short = end !== undefined && end < (overdraft?.account === account ? -(overdraft.credit_limit ?? 0) : 0);
+  const short = end !== undefined && end < -limitOf(data, account);
   const names = (list: Pot[]) => listOf(list.map((p) => potName(data, p)));
 
   const onSave = () => {
@@ -176,14 +173,14 @@ export function OnceSheet({ cost, payment, figures, month, onClose }: {
 
         {effect && (
           <>
-            {effect.slips && (
+            {effect.missed.length > 0 && (
               <div className="notice warn-box" role="status">
                 <Icon name="warn" />
                 <div className="grow">
-                  <b>This moves the loans past {fullDate(data.household.loans_by)}.</b>{' '}
+                  <b>{missedWords(effect.missed)}</b>{' '}
                   {effect.rescue ? (
                     <>
-                      Take it from {names(effect.rescue)} first, and they stay on time.
+                      Take it from {names(effect.rescue)} first, and every goal stays on time.
                       <div><button type="button" className="button" onClick={() => setPots(effect.rescue!)}>Do that</button></div>
                     </>
                   ) : (
@@ -201,7 +198,7 @@ export function OnceSheet({ cost, payment, figures, month, onClose }: {
                 </p>
               </div>
             )}
-            <Changes before={{ data, view }} after={effect} month={when} />
+            <Changes before={{ data, view }} after={effect} month={when} once />
           </>
         )}
 
@@ -223,86 +220,4 @@ export function OnceSheet({ cost, payment, figures, month, onClose }: {
 function partSize(size: number, n: number): string {
   const [first] = spread(size, n);
   return r2(first * n) === size && Number.isInteger(first) ? ` of ${rand(first)}` : ` of about ${rand(size / n)}`;
-}
-
-/* ---------- before and after ---------- */
-
-interface State {
-  data: Data;
-  view: Outlook;
-}
-
-const dated = (date: string | null) => (date ? `${shortDate(date)} ${partsOf(date).y}` : 'Not in 4 years');
-
-interface Effect {
-  label: string;
-  from: string;
-  to: string;
-  bad?: boolean;
-}
-
-function effectsOf(before: State, after: State, month: string): Effect[] {
-  const goal = before.data.household.loans_by;
-  const isNow = month === before.view.month;
-  const rows: Effect[] = [];
-  const add = (label: string, of: (s: State) => string | null, options: { onlyChanged?: boolean; bad?: boolean } = {}) => {
-    const [from, to] = [of(before), of(after)];
-    if (from === null || to === null || (options.onlyChanged && from === to)) return;
-    rows.push({ label, from, to, bad: options.bad });
-  };
-  const planned = (test: (l: Line) => boolean) => ({ data }: State) =>
-    rand(data.lines.filter((l) => !l.archived && test(l)).reduce((sum, l) => sum + plannedFor(l, month, data.monthLines), 0));
-
-  if (isNow) {
-    const end = longDate(before.view.status.end);
-    add('Left for food, transport and daily costs', ({ view }) => rand(view.status.daily.safe), { onlyChanged: true });
-    add(`Both accounts on ${end}`, ({ view }) => (view.status.landing === null ? null : rand(-view.status.landing)));
-  } else {
-    add('Extra for debt that month', ({ data }) => rand(monthTotals(data.lines, month, data.monthLines).left));
-    const step = (s: State) => s.view.plan?.months.find((m) => m.month === month)?.overdraft;
-    if ([before, after].some((s) => (step(s)?.before ?? 0) > 0)) {
-      add('New overdraft limit that month', (s) => {
-        const od = step(s);
-        const limit = od ? suggestedLimit(od.after) : 0;
-        return limit > 0 ? rand(limit) : 'Close it';
-      });
-    }
-    add('Food, transport and daily costs', planned(isDaily), { onlyChanged: true });
-  }
-  add('Wants that month', planned((l) => l.grp === 'wants'), { onlyChanged: true });
-  add('Saved that month', planned((l) => l.grp === 'saving'));
-
-  const dates = (key: 'overdraft' | 'loans' | 'car') => ({ data, view }: State) => {
-    const date = payoffDates(data, view)?.[key];
-    return date === undefined ? null : dated(date);
-  };
-  const loans = payoffDates(after.data, after.view)?.loans;
-  add('Overdraft closed', dates('overdraft'));
-  add('Overdraft and loans gone', dates('loans'), { bad: loans === null || (loans !== undefined && loans > goal) });
-  add('Car paid off', dates('car'));
-  add('Room for other surprises', ({ view }) => {
-    const room = roomFor(view, month);
-    return room === null ? null : room >= 50 ? aboutRoom(room) : 'None';
-  });
-  return rows;
-}
-
-/** The same figures without and with the cost, side by side. */
-function Changes({ before, after, month }: { before: State; after: State; month: string }) {
-  // Hidden amounts all look the same, so the real ones are compared.
-  const rows = unhidden(() => effectsOf(before, after, month));
-  return (
-    <table className="effect">
-      <thead><tr><th scope="col">What it changes</th><th scope="col">Now</th><th scope="col">With this</th></tr></thead>
-      <tbody>
-        {rows.map((r) => (
-          <tr key={r.label}>
-            <th scope="row">{r.label}</th>
-            <td>{mask(r.from)}</td>
-            <td>{r.from === r.to ? <span className="soft">same</span> : <strong className={r.bad ? 'bad' : undefined}>{mask(r.to)}</strong>}</td>
-          </tr>
-        ))}
-      </tbody>
-    </table>
-  );
 }

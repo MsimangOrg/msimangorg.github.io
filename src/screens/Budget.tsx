@@ -1,22 +1,25 @@
 import { useMemo, useState } from 'react';
 import { POTS, onceCosts, openFrom, potName, takenFrom, type OnceCost } from '../data/once.ts';
 import { useStore } from '../data/store.tsx';
-import { addDays, addMonths, fullDate, longDate, shortDate } from '../lib/dates.ts';
+import { addDays, addMonths, longDate, shortDate } from '../lib/dates.ts';
+import { goalsOf } from '../lib/goals.ts';
 import { GROUPS, dueDate, lineName } from '../lib/labels.ts';
 import { rand, randCents } from '../lib/money.ts';
-import { outlook, roomFor, type Outlook } from '../lib/outlook.ts';
+import { forDebts, freeFrom, outlook, roomFor, stepIn, type Outlook } from '../lib/outlook.ts';
 import { OVERDRAFT_INTEREST, monthTotals, overrideFor, plannedFor } from '../lib/plan.ts';
 import type { Line } from '../lib/types.ts';
+import { aboutRoom } from '../ui/effect.tsx';
 import { LineSheet } from '../ui/forms.tsx';
 import { MonthPicker } from '../ui/MonthPicker.tsx';
-import { OnceSheet, aboutRoom } from '../ui/OnceSheet.tsx';
+import { OnceSheet } from '../ui/OnceSheet.tsx';
 
-export function Budget() {
+/** `show` is "now" for someone who has to look at this month. */
+export function Budget({ show }: { show: string | null }) {
   const { data, today } = useStore();
   const view = useMemo(() => outlook(data, today), [data, today]);
   // Most of the time people come here to look at a whole month, so start with the next full one if this one has no salary.
   const noIncome = monthTotals(data.lines, view.month, data.monthLines).income === 0;
-  const [month, setMonth] = useState(noIncome ? view.from : view.month);
+  const [month, setMonth] = useState(noIncome && show !== 'now' ? view.from : view.month);
   const [open, setOpen] = useState<Line | 'new' | null>(null);
   const [once, setOnce] = useState<OnceCost | 'new' | null>(null);
   const totals = monthTotals(data.lines, month, data.monthLines);
@@ -33,20 +36,18 @@ export function Budget() {
           <div className="accounts three">
             <div className="account"><span>Money in</span><strong className="num">{rand(totals.income)}</strong></div>
             <div className="account"><span>Planned</span><strong className="num">{rand(totals.out)}</strong></div>
-            <div className="account"><span>{totals.left >= 0 ? 'Extra for debt' : 'Short'}</span><strong className="num">{rand(Math.abs(totals.left))}</strong></div>
+            <div className="account"><span>{totals.left >= 0 ? 'Left over' : 'Short'}</span><strong className="num">{rand(Math.abs(totals.left))}</strong></div>
           </div>
         </div>
       </header>
       <main className="page">
         <section className="section">
           {totals.income === 0 ? (
-            <p>No salary lands in this month, because the last ones were paid early. The {rand(totals.out)} you still need comes out of the overdraft.</p>
+            <p>No salary lands in this month, because the last ones were paid early. The {rand(totals.out)} of this month comes out of what is in the accounts and the overdraft.</p>
           ) : totals.left < 0 ? (
             <p>More goes out than comes in this month, so the overdraft grows by {rand(-totals.left)}.</p>
           ) : (
-            <p>
-              After everything below, {rand(totals.left)} is left. It goes to the overdraft first, then to the loans, then to the car. Tap a line to change it and see what that does to your payoff dates.
-            </p>
+            <Share view={view} month={month} left={totals.left} />
           )}
         </section>
         <div className="columns">
@@ -160,17 +161,43 @@ function OnceOff({ view, month, onOpen }: { view: Outlook; month: string; onOpen
   );
 }
 
-/** How much more can go wrong before the loans miss their date. */
+/** How much more can go wrong before a goal is missed. */
 function Room({ view, month }: { view: Outlook; month: string }) {
   const { data } = useStore();
   const room = useMemo(() => roomFor(view, month), [view, month]);
+  const goal = useMemo(() => (goalsOf(data, view).some((g) => g.late) ? 'another goal' : 'a goal'), [data, view]);
   if (room === null) return null;
-  const goal = fullDate(data.household.loans_by);
   return (
     <p style={{ marginTop: 10 }}>
-      {!view.plan!.onTime ? `The loans already run past ${goal}. A new cost makes that later, unless wants or savings pay for it.`
-        : room < 50 ? `There is no room left before the loans run past ${goal}, so let wants or savings pay for a new cost.`
-          : <>There is room for <b>{aboutRoom(room)}</b> more before the loans run past {goal}.</>}
+      {room < 50 ? `There is no room left before you miss ${goal}, so let wants or savings pay for a new cost.`
+        : <>There is room for <b>{aboutRoom(room)}</b> more before you miss <a href="#/goals">{goal}</a>.</>}
     </p>
+  );
+}
+
+/** Where the money goes that this month's budget leaves for the debts. */
+function Share({ view, month, left }: { view: Outlook; month: string; left: number }) {
+  const { data } = useStore();
+  const step = stepIn(view, month);
+  if (!step) {
+    const free = freeFrom(data, view);
+    return free && month >= free.month
+      ? <p>Every debt is gone by then, so {rand(forDebts(data, month))} is free this month: {rand(left)} that is left after everything below, and the instalments. <a href="#/invest">See what you can do with it</a>.</p>
+      : <p>After everything below, {rand(left)} is left for the debts.</p>;
+  }
+  const parts = [
+    ...data.debts.map((d): [string, number] => (d.kind === 'overdraft' ? [`Off the ${d.name}`, step.overdraft.paid] : [`Extra on the ${d.name}`, step.debts[d.id]?.extra ?? 0])),
+    ['Free to use', step.spare] as [string, number],
+  ].filter(([, amount]) => amount >= 0.5);
+  return (
+    <>
+      <p>After everything below, {rand(left)} is left. {parts.length > 0 && 'The plan puts it to work like this:'}</p>
+      {parts.length > 0 && (
+        <table className="sum">
+          <tbody>{parts.map(([name, amount]) => <tr key={name}><th scope="row">{name}</th><td>{rand(amount)}</td></tr>)}</tbody>
+        </table>
+      )}
+      <p className="small soft" style={{ marginTop: 10 }}>Tap a line to change it, and see what that does to every goal before you save.</p>
+    </>
   );
 }

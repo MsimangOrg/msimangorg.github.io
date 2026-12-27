@@ -104,12 +104,21 @@ function SignIn({ words, onWay }: { words: string; onWay: (w: Way) => void }) {
     <form onSubmit={onSubmit}>
       <h2>Sign in</h2>
       {words && !wrong && <div className="notice"><Icon name="info" /><p className="grow">{words}</p></div>}
+      {!words && !lastHere() && (
+        <div className="notice">
+          <Icon name="info" />
+          <div className="grow">
+            <b>First time here?</b> Then you have no password yet. Join with the family code, and choose one yourself.
+            <div><button type="button" className="button quiet" onClick={() => onWay('join')}>Join with a family code</button></div>
+          </div>
+        </div>
+      )}
       <WhoAreYou value={who} onChange={setWho} />
       <Password label="Password" value={password} onChange={setPassword} />
       {wrong}
       <button className="button wide" disabled={busy}>{busy ? 'Signing in…' : 'Sign in'}</button>
       <div className="door-more">
-        <button type="button" className="link" onClick={() => onWay('join')}>Join with a family code</button>
+        {(words || lastHere()) && <button type="button" className="link" onClick={() => onWay('join')}>Join with a family code</button>}
         <button type="button" className="link" onClick={() => onWay('reset')}>Forgot your password?</button>
       </div>
     </form>

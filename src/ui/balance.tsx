@@ -153,7 +153,7 @@ export function BalanceFields({ of: b, label, hint, bad, first }: {
           <small className="bad" role="alert">{AMOUNT}</small>
         ) : real !== null ? (
           <small role="status">
-            So the account is really {real < 0 ? `${rand(-real)} overdrawn` : `${rand(real)} in credit`}{waiting >= 1 && `, with ${rand(waiting)} of card payments the bank has not finished yet`}.
+            So {leftWords(real, reading.newLimit ?? limit)}{waiting >= 1 && `, with ${rand(waiting)} of card payments the bank has not finished yet`}.
             {!figures.available.trim() && ' Type “Available” too if you can. It counts every card payment straight away.'}
           </small>
         ) : !doubt && (
@@ -187,6 +187,13 @@ export function BalanceFields({ of: b, label, hint, bad, first }: {
       {said}
     </>
   );
+}
+
+/** "R8,000 is left to use, and R32,000 of the overdraft is used" */
+function leftWords(real: number, limit: number): string {
+  const left = r2(real + limit);
+  const used = real < 0 ? `${rand(-real)} of the overdraft is used` : 'the overdraft is not used';
+  return left < 0 ? `the account is ${rand(-left)} over its limit` : `${rand(left)} is left to use, and ${used}`;
 }
 
 /** Brings one account up to date without a payment. */

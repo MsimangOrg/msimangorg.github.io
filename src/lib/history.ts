@@ -1,8 +1,8 @@
 import { dayOf, fullDate, shortDate } from './dates.ts';
-import { lineName, plural } from './labels.ts';
+import { accountName, lineName, plural } from './labels.ts';
 import { r2, rand, randCents } from './money.ts';
 import { deviceName } from './safety.ts';
-import type { Balance, Data, Debt, Household, Line, Member, MonthLine, Rule, Txn } from './types.ts';
+import type { Balance, Data, Debt, Household, Investment, InvestmentValue, Line, Member, MonthLine, Rule, Txn } from './types.ts';
 
 export type SafetyEvent = 'password-right' | 'signed-in' | 'signed-out' | 'password' | 'code-on' | 'code-off' | 'family-code' | 'family-code-back';
 
@@ -22,6 +22,7 @@ export type HistoryRow = {
   undo: boolean;
 } & (
   | Step<'txns', Txn> | Step<'balances', Balance> | Step<'lines', Line> | Step<'month_lines', MonthLine> | Step<'debts', Debt>
+  | Step<'investments', Investment> | Step<'investment_values', InvestmentValue>
   | Step<'rules', Rule> | Step<'households', Household> | Step<'members', Member> | Step<'safety', { event: SafetyEvent; device?: string }>
 );
 
@@ -40,7 +41,7 @@ export interface Entry {
   can: 'undo' | 'undone' | 'changed' | 'never';
 }
 
-type Words = Pick<Data, 'lines' | 'members' | 'txns'>;
+type Words = Pick<Data, 'lines' | 'members' | 'txns' | 'investments' | 'investmentValues'>;
 /** The sentence, and what to call it when there are many: one, and more than one. */
 type Fact = [words: string, one: string, many: string];
 
@@ -58,7 +59,8 @@ const EVENTS: Record<SafetyEvent, string> = {
 const percent = (rate: number) => `${r2(rate * 100)}%`;
 /** "R250 is now R205", for every field that is different. */
 function differences<T>(was: T, now: T, say: { [K in keyof T]?: (value: T[K]) => string }): string {
-  const found = (Object.keys(say) as (keyof T)[]).filter((k) => was[k] !== now[k]).map((k) => `${say[k]!(was[k])} is now ${say[k]!(now[k])}`);
+  // What was kept before a part was added to the app does not have that part, which is the same as empty.
+  const found = (Object.keys(say) as (keyof T)[]).filter((k) => (was[k] ?? null) !== (now[k] ?? null)).map((k) => `${say[k]!(was[k])} is now ${say[k]!(now[k])}`);
   return found.join(', ') || 'small details';
 }
 
@@ -67,6 +69,7 @@ function tell(row: HistoryRow, data: Words): Fact {
     const line = data.lines.find((l) => l.id === id);
     return line ? lineName(line, data) : id ? 'a line that is gone' : 'no category';
   };
+  const into = (id: string | null) => (id ? (data.investments.find((i) => i.id === id)?.name ?? 'an investment that is gone') : 'no investment');
   switch (row.tbl) {
     case 'txns': {
       const t = (row.now ?? row.was)!;
@@ -80,7 +83,7 @@ function tell(row: HistoryRow, data: Words): Fact {
     }
     case 'balances': {
       const b = (row.now ?? row.was)!;
-      const words = `${b.account} balance${b.on_date === dayOf(row.at) ? '' : ` of ${shortDate(b.on_date)}`}: ${randCents(b.amount)}`;
+      const words = `${b.account} balance${b.on_date === dayOf(row.at) ? '' : ` of ${shortDate(b.on_date)}`}: ${randCents(Math.abs(b.amount))}${b.amount < 0 ? ' overdrawn' : ''}`;
       return row.now ? [`New ${words}`, 'balance added', 'balances added'] : [`Removed the ${words}`, 'balance removed', 'balances removed'];
     }
     case 'lines': {
@@ -92,7 +95,7 @@ function tell(row: HistoryRow, data: Words): Fact {
       if (row.was.archived && !row.now.archived) return [`Put ${l.name} back in the budget`, ...many];
       const other = differences(row.was, row.now, {
         amount: (v) => `${rand(v)} a month`, name: (v) => `“${v}”`, account: String, due_day: (v) => (v ? `day ${v}` : 'no fixed day'),
-        track: (v) => (v === 'bill' ? 'once a month' : 'bit by bit'), note: (v) => (v ? `the note “${v}”` : 'no note'),
+        track: (v) => (v === 'bill' ? 'once a month' : 'bit by bit'), note: (v) => (v ? `the note “${v}”` : 'no note'), investment_id: into,
       });
       return [`${lineName(row.was, data)}: ${other}`, ...many];
     }
@@ -108,9 +111,27 @@ function tell(row: HistoryRow, data: Words): Fact {
       if (!row.now) return [`Took ${d.name} off the loans`, 'loan removed', 'loans removed'];
       const other = differences(row.was, row.now, {
         balance: (v) => (v === null ? 'an empty amount' : `${rand(v)} owed`), credit_limit: (v) => (v === null ? 'no limit' : `a limit of ${rand(v)}`),
+        extra: (v) => (v == null ? 'an extra that the plan works out' : `${rand(v)} extra a month`),
         rate: (v) => `${percent(v)} interest`, name: (v) => `“${v}”`, account: String, balance_on: (v) => (v ? `on ${shortDate(v)}` : 'no date'),
       });
       return [`${row.was.name}: ${other}`, 'loan changed', 'loans changed'];
+    }
+    case 'investments': {
+      const i = (row.now ?? row.was)!;
+      const many: [string, string] = ['investment changed', 'investments changed'];
+      if (!row.now || (row.now.archived && !row.was?.archived)) return [`Took ${i.name} off the investments`, ...many];
+      if (!row.was) return [`New investment: ${i.name}`, ...many];
+      if (row.was.archived && !row.now.archived) return [`Put ${i.name} back`, ...many];
+      const other = differences(row.was, row.now, {
+        goal: (v) => (v === null ? 'no goal' : `a goal of ${rand(v)}`), goal_by: (v) => (v ? `by ${fullDate(v)}` : 'no date'), growth: (v) => `${percent(v)} a year`,
+        later: (v) => `${rand(v)} more a month after the debts`, name: (v) => `“${v}”`, place: (v) => (v ? `at ${v}` : 'no place'),
+      });
+      return [`${row.was.name}: ${other}`, ...many];
+    }
+    case 'investment_values': {
+      const v = (row.now ?? row.was)!;
+      const words = `${into(v.investment_id)}${v.on_date === dayOf(row.at) ? '' : ` on ${shortDate(v.on_date)}`}: worth ${rand(v.amount)}`;
+      return row.now ? [words, 'value added', 'values added'] : [`Removed ${words}`, 'value removed', 'values removed'];
     }
     case 'rules': {
       const r = (row.now ?? row.was)!;
@@ -118,12 +139,14 @@ function tell(row: HistoryRow, data: Words): Fact {
       return [words, 'rule changed', 'rules changed'];
     }
     case 'households': {
-      const other = differences(row.was!, row.now!, { name: (v) => `“${v}”`, loans_by: (v) => `${fullDate(v)} for the loans`, car_by: (v) => `${fullDate(v)} for the car` });
-      return [`Goals and name: ${other}`, 'goal changed', 'goals changed'];
+      const [was, now] = [row.was!, row.now!];
+      const dates = ([['the overdraft', 'overdraft_by'], ['the loans', 'loans_by'], ['the car', 'car_by']] as const)
+        .filter(([, by]) => was[by] !== now[by]).map(([what, by]) => `Goal for ${what}: ${differences(was, now, { [by]: fullDate })}`);
+      return [dates.join('. ') || `The family: ${differences(was, now, { name: (v) => `“${v}”` })}`, 'goal changed', 'goals changed'];
     }
     case 'members': {
-      const m = (row.now ?? row.was)!;
-      return [row.now ? `${m.name} joined, with ${m.account}` : `${m.name} is no longer in the family`, 'person changed', 'people changed'];
+      const name = accountName((row.now ?? row.was)!.account);
+      return [row.now ? `The ${name} ${row.was ? 'has a new name' : 'joined'}` : `The ${name} is no longer in the family`, 'account changed', 'accounts changed'];
     }
     case 'safety': {
       const { event, device } = row.now!;
@@ -133,7 +156,7 @@ function tell(row: HistoryRow, data: Words): Fact {
 }
 
 /** What to show first when payments, amounts and balances were saved together. */
-const ORDER: HistoryRow['tbl'][] = ['txns', 'lines', 'month_lines', 'debts', 'balances', 'rules', 'households', 'members', 'safety'];
+const ORDER: HistoryRow['tbl'][] = ['txns', 'investments', 'lines', 'month_lines', 'debts', 'households', 'investment_values', 'balances', 'rules', 'members', 'safety'];
 const FEW = 3;
 
 /** Which row of the family's data it is about. */
@@ -178,8 +201,11 @@ export function entriesFrom(rows: HistoryRow[], data: Words): Entry[] {
     }
     for (const [key, { now }] of net) if (!current.has(key)) current.set(key, now);
     const stands = (side: 'was' | 'now') => [...net].every(([key, step]) => step[side] === current.get(key));
-    /** A new budget line cannot go while payments made later belong to it. */
-    const used = group.some((row) => row.tbl === 'lines' && !row.was && data.txns.some((t) => t.line_id === row.now!.id && !net.has(`txns ${t.id}`)));
+    /** A new budget line cannot go while payments made later belong to it, nor an investment with a later value. */
+    const used = group.some((row) => !row.was && (
+      (row.tbl === 'lines' && data.txns.some((t) => t.line_id === row.now!.id && !net.has(`txns ${t.id}`)))
+      || (row.tbl === 'investments' && (data.investmentValues.some((v) => v.investment_id === row.now!.id && !net.has(`investment_values ${v.id}`))
+        || data.lines.some((l) => l.investment_id === row.now!.id && !net.has(`lines ${l.id}`))))));
 
     const sorted = [...group].sort((x, y) => ORDER.indexOf(x.tbl) - ORDER.indexOf(y.tbl) || x.id - y.id);
     const told = sorted.map((row) => tell(row, data));

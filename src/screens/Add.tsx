@@ -114,7 +114,7 @@ export function Add() {
               ))}
               <button className="way" onClick={() => setOpen({ is: 'once' })}>
                 <Icon name="once" />
-                <span><b>Once-off cost</b><span>Something nobody planned for. See what it does to your loans before you save it.</span></span>
+                <span><b>Once-off cost</b><span>Something nobody planned for. See what it does to your goals before you save it.</span></span>
               </button>
               <div className="way">
                 <Icon name="file" />

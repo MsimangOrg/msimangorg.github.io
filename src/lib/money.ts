@@ -39,8 +39,12 @@ export function randCents(n: number): string {
 /** 1234.5 the way someone would type it. */
 export const asTyped = (n: number): string => (Number.isInteger(n) ? String(n) : n.toFixed(2));
 
-/** R12k, along the side of a chart. */
-export const randShort = (n: number): string => (hidden && n ? HIDDEN : n >= 1000 ? `R${Math.round(n / 1000)}k` : `R${Math.round(n)}`);
+/** R12.5k or R1.25m, in and along the side of a chart. */
+export function randShort(n: number): string {
+  if (hidden && n) return HIDDEN;
+  if (n >= 999_950) return `R${r2(n / 1_000_000)}m`;
+  return n >= 1000 ? `R${Math.round(n / 100) / 10}k` : `R${Math.round(n)}`;
+}
 
 /** The database does not take amounts of this size either. */
 export const TOO_LARGE = 100_000_000;

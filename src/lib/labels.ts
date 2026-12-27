@@ -1,4 +1,3 @@
-import { PEOPLE } from '../../supabase/functions/family/login.ts';
 import { PAYDAY, daysBetween, isRealDate, iso, longDate, nextMonth, parts, shortDate, timeOf } from './dates.ts';
 import type { OldBalance, Updated } from './month.ts';
 import type { Data, Group, Line } from './types.ts';
@@ -10,19 +9,19 @@ export const GROUPS: { id: Group; name: string }[] = [
   { id: 'transport', name: 'Transport' },
   { id: 'daily', name: 'Food and daily costs' },
   { id: 'giving', name: 'Giving' },
-  { id: 'saving', name: 'Saving' },
+  { id: 'saving', name: 'Saving and investing' },
   { id: 'wants', name: 'Wants' },
   { id: 'loans', name: 'Loans' },
   { id: 'passthrough', name: 'Outside the budget' },
 ];
 
-/** The person an account belongs to. */
-export const ownerOf = (account: string): string => PEOPLE.get(account) ?? account;
+/** What the budget calls an account. The names people sign in with stay at the sign-in screen, so nothing here says whose account it is. */
+export const accountName = (account: string): string => `${account} account`;
 
-/** Two lines can share a name, one for each of you. Those get the person's name behind them. */
+/** Two lines can share a name, one for each account. Those get the account behind them. */
 export function lineName(line: Line, data: Pick<Data, 'lines'>): string {
   const twin = data.lines.some((l) => l.id !== line.id && !l.archived && l.name === line.name);
-  return twin ? `${line.name} (${ownerOf(line.account)})` : line.name;
+  return twin ? `${line.name} (${line.account})` : line.name;
 }
 
 /** "a", "a and b", "a, b and c". */

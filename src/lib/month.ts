@@ -170,9 +170,14 @@ export interface MonthStatus {
   target: number | null;
   /** How much worse than plan. Negative means better. */
   behind: number;
+  /** How far this month's budget would go past the overdraft limit. The bank does not pay that part. */
+  over: number;
   /** Interest still to be charged this month, an estimate. */
   interestToCome: number;
-  daily: { planned: number; used: number; left: number; safe: number; perDay: number };
+  /** `held` is the part of what is left that had better not be spent, because the month is behind plan or the bank would not pay it. */
+  daily: { planned: number; used: number; left: number; held: number; safe: number; perDay: number };
+  /** From what can be spent now to what can still be spent on the last day. Null until the balances are known. */
+  sum: { now: number; toCome: number; bills: number; daily: number; other: number; end: number } | null;
   /** Laid out for others and not paid back yet. */
   owedBack: number;
   /** Money that left the accounts and that no recorded transaction explains, all together and for each account. */
@@ -182,7 +187,7 @@ export interface MonthStatus {
   unsorted: Txn[];
   /** What the payoff plan does this month. Null until the balances are known. */
   step: PlanMonth | null;
-  /** What each account would hold on the last day if everything is paid from its own account. */
+  /** What each account would hold on the last day if everything is paid from its own account and nothing of what is held back is spent. */
   ends: { account: string; amount: number }[];
 }
 
@@ -215,6 +220,26 @@ export function usedMost(data: Pick<Data, 'lines' | 'txns'>, account: string, mo
     .filter((l) => !l.archived && l.grp !== 'once' && l.slot !== 'fees' && (times.get(l.id) ?? 0) > 2)
     .sort((a, b) => times.get(b.id)! - times.get(a.id)!)
     .slice(0, 6);
+}
+
+/** What can really be spent from an account: the money in it, and what is left of an overdraft. */
+export interface LeftToUse {
+  amount: number;
+  /** How much of the overdraft is in use, and its limit. Null for an account without one. */
+  overdraft: { used: number; limit: number } | null;
+  from: Balance;
+}
+export function leftToUse(data: Pick<Data, 'balances' | 'txns' | 'debts'>, account: string): LeftToUse | null {
+  const now = balanceNow(data, account);
+  if (!now) return null;
+  const limit = limitOf(data, account);
+  return { amount: r2(now.amount + limit), overdraft: limit > 0 ? { used: Math.max(0, -now.amount), limit } : null, from: now.from };
+}
+
+/** The overdraft limit of an account, zero when it has none. */
+export function limitOf(data: Pick<Data, 'debts'>, account: string): number {
+  const od = overdraftOf(data.debts);
+  return od?.account === account ? (od.credit_limit ?? 0) : 0;
 }
 
 export function monthStatus(data: Data, month: string, today: string): MonthStatus {
@@ -260,22 +285,37 @@ export function monthStatus(data: Data, month: string, today: string): MonthStat
     landing = r2(beforeInterest + interestToCome);
   }
   const target = first ? first.overdraft.after - (first.overdraft.after <= 0 ? first.spare : 0) : null;
-  const behind = landing !== null && target !== null ? r2(landing - target) : 0;
+  // Paying more off a loan than planned leaves less in the bank, but it is not overspending.
+  const ahead = lines.filter((s) => s.line.debt_id && s.planned > 0).reduce((sum, s) => sum + Math.max(0, s.used - s.planned), 0);
+  const behind = landing !== null && target !== null ? r2(landing - target - ahead - (interestCharged ? 0 : interestFor(data, ahead))) : 0;
+  // Without a limit filled in, nobody can tell how far the bank goes.
+  const limit = overdraftOf(data.debts)?.credit_limit;
+  const over = landing !== null && limit != null ? r2(Math.max(0, landing - limit)) : 0;
+
+  const dailyLines = lines.filter((s) => isDaily(s.line));
+  const leftOn = (some: LineStatus[]) => r2(some.reduce((sum, s) => sum + s.left, 0));
+  const dailyLeft = leftOn(dailyLines);
+  const end = addDays(nextMonth(month), -1);
+  const daysLeft = Math.max(0, daysBetween(today, end) + 1);
+  // Money already overspent, or gone without a record, has to come out of what is left. So does what the bank will not pay.
+  const held = r2(Math.min(dailyLeft, Math.max(0, behind, over)));
+  const safe = r2(dailyLeft - held);
 
   const overdraftAccount = overdraftOf(data.debts)?.account;
   const ends = position === null ? [] : accounts.map((account, i) => {
-    const change = lines
-      .filter((s) => s.line.account === account)
-      .reduce((sum, s) => sum + (s.line.grp === 'income' ? s.left : -s.left), 0);
-    return { account, amount: r2(nowBalances[i]!.amount + change - (account === overdraftAccount ? interestToCome : 0)) };
+    const own = lines.filter((s) => s.line.account === account);
+    const change = own.reduce((sum, s) => sum + (s.line.grp === 'income' ? s.left : -s.left), 0);
+    const kept = dailyLeft > 0 ? (held * leftOn(own.filter((s) => isDaily(s.line)))) / dailyLeft : 0;
+    return { account, amount: r2(nowBalances[i]!.amount + change + kept - (account === overdraftAccount ? interestToCome : 0)) };
   });
 
-  const dailyLines = lines.filter((s) => isDaily(s.line));
-  const dailyLeft = r2(dailyLines.reduce((sum, s) => sum + s.left, 0));
-  const end = addDays(nextMonth(month), -1);
-  const daysLeft = Math.max(0, daysBetween(today, end) + 1);
-  // Money already overspent, or gone without a record, has to come out of what is left.
-  const safe = r2(Math.max(0, dailyLeft - Math.max(0, behind)));
+  let sum: MonthStatus['sum'] = null;
+  if (position !== null) {
+    const now = r2(position + (limit ?? 0));
+    const bills = r2(leftOn(lines.filter((s) => s.line.grp !== 'income' && s.line.track === 'bill')) + interestToCome);
+    const other = r2(toGo + interestToCome - bills - dailyLeft);
+    sum = { now, toCome: r2(toCome), bills, daily: safe, other, end: r2(now + toCome - bills - safe - other) };
+  }
 
   const passthrough = new Set(data.lines.filter((l) => l.slot === 'passthrough').map((l) => l.id));
   const gaps = Object.fromEntries(accounts.map((a, i) => {
@@ -292,11 +332,13 @@ export function monthStatus(data: Data, month: string, today: string): MonthStat
     landing,
     target,
     behind,
+    over,
     interestToCome,
     daily: {
       planned: r2(dailyLines.reduce((sum, s) => sum + s.planned, 0)),
       used: r2(dailyLines.reduce((sum, s) => sum + s.used, 0)),
       left: dailyLeft,
+      held,
       safe,
       perDay: daysLeft > 0 ? Math.floor(safe / daysLeft) : 0,
     },
@@ -305,17 +347,44 @@ export function monthStatus(data: Data, month: string, today: string): MonthStat
     gaps,
     unsorted: txns.filter((t) => !t.line_id),
     step: first ?? null,
+    sum,
     ends,
   };
 }
 
 /* ---------- the payoff plan from the household's data ---------- */
 
+/** The pay month that is going on, as far as the plan from the next payday on has to know it. */
+export interface Meanwhile {
+  month: string;
+  /** What still goes to a loan before the next payday, with the interest that saves. */
+  toPay: (debt: Debt) => number;
+}
+
+/** What this month still has to do for each loan. */
+export function meanwhile({ month, end, daysLeft, lines }: MonthStatus): Meanwhile {
+  const share = Math.min(1, daysLeft / (daysBetween(month, end) + 1));
+  return { month, toPay: (debt) => lines.filter((s) => s.line.debt_id === debt.id).reduce((sum, s) => sum + s.left, 0) * (1 + (debt.rate / 12) * share) };
+}
+
+/** What is owed on a loan just before a payday. Without a record of a payment, a payday in between counts as one with its instalment. */
+function owedBefore(data: Data, debt: Debt, payday: string, instalmentFor: (month: string) => number, now: Meanwhile | null): number {
+  const lines = new Set(data.lines.filter((l) => l.debt_id === debt.id).map((l) => l.id));
+  const starts = earlyStarts(data);
+  const payments = data.txns
+    .filter((t) => t.line_id && lines.has(t.line_id) && t.amount < 0)
+    .map((t) => ({ on_date: t.on_date, amount: -t.amount, month: monthFor(t.on_date, t.account, starts) }));
+  const owed = rollForward(debt, payday, (m) => (m === now?.month ? 0 : instalmentFor(m)), payments.filter((p) => p.month < payday));
+  // Someone read the amount off after that payday, when this part of it had already been paid.
+  const paidSince = payments.filter((p) => p.month >= payday && p.on_date <= (debt.balance_on ?? '')).reduce((sum, p) => sum + p.amount, 0);
+  return r2(Math.max(0, owed + paidSince - (now?.toPay(debt) ?? 0)));
+}
+
 /**
  * A loan nobody has filled in yet stays out of the plan. Its instalment still counts as spent,
- * so the plan never pretends that money is free. `everyLoan` puts it in, with nothing owed.
+ * so the plan never pretends that money is free.
  */
-export function planInput(data: Data, from: string, overdraft: number, extra = 0, everyLoan = false): PlanInput {
+export function planInput(data: Data, from: string, overdraft: number, now: Meanwhile | null = null, extra = 0): PlanInput {
   const od = overdraftOf(data.debts);
   const instalmentFor = (debtId: string, month: string) =>
     data.lines
@@ -326,24 +395,19 @@ export function planInput(data: Data, from: string, overdraft: number, extra = 0
     overdraft,
     overdraftRate: od?.rate ?? 0,
     debts: data.debts
-      .filter((d) => d.kind !== 'overdraft' && (everyLoan || d.balance !== null))
+      .filter((d) => d.kind !== 'overdraft' && d.balance !== null)
       .sort((a, b) => a.sort - b.sort)
-      .map((d) => {
-        const lineIds = new Set(data.lines.filter((l) => l.debt_id === d.id).map((l) => l.id));
-        const payments = data.txns
-          .filter((t) => t.line_id && lineIds.has(t.line_id) && t.amount < 0)
-          .map((t) => ({ on_date: t.on_date, amount: -t.amount }));
-        return {
-          id: d.id,
-          kind: d.kind as 'loan' | 'car',
-          balance: rollForward(d, from, (m) => instalmentFor(d.id, m), payments),
-          rate: d.rate,
-          fee: d.fee,
-        };
-      }),
+      .map((d) => ({
+        id: d.id,
+        kind: d.kind as 'loan' | 'car',
+        balance: owedBefore(data, d, from, (m) => instalmentFor(d.id, m), now),
+        rate: d.rate,
+        fee: d.fee,
+        extra: d.extra,
+      })),
     leftFor: (month) => monthTotals(data.lines, month, data.monthLines).left + (month >= from ? extra : 0),
     instalmentFor,
-    loansBy: data.household.loans_by,
+    goals: { overdraft: data.household.overdraft_by, loan: data.household.loans_by, car: data.household.car_by },
   };
 }
 
@@ -353,6 +417,14 @@ function planFrom(data: Data, from: string, overdraft: number): Plan {
 
 /** Loans whose balance nobody has filled in yet. */
 export const unknownLoans = (data: Data): Debt[] => data.debts.filter((d) => d.kind === 'loan' && d.balance === null);
+
+/** What is still owed on a loan today: the last amount someone read off, less what was paid since. The interest comes with the next one. */
+export function owedNow(data: Pick<Data, 'lines' | 'txns'>, debt: Debt): number | null {
+  if (debt.balance === null) return null;
+  const lines = new Set(data.lines.filter((l) => l.debt_id === debt.id).map((l) => l.id));
+  const paid = data.txns.filter((t) => t.line_id && lines.has(t.line_id) && t.on_date > (debt.balance_on ?? '')).reduce((sum, t) => sum - t.amount, 0);
+  return r2(Math.max(0, debt.balance - paid));
+}
 
 /** The loan a bank's home screen shows next to the account. With more than one, nobody can tell which. */
 export function loanAt(account: string, data: Pick<Data, 'debts'>): Debt | null {

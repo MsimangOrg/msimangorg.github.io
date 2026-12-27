@@ -2,10 +2,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useStore } from '../data/store.tsx';
 import { dayOf, fullDate, timeOf, weekday } from '../lib/dates.ts';
 import { entriesFrom, type Entry, type HistoryRow } from '../lib/history.ts';
+import { accountName } from '../lib/labels.ts';
 import { Icon, Sheet, type IconName } from '../ui/kit.tsx';
 
 const ICONS: Record<HistoryRow['tbl'], IconName> = {
-  txns: 'spending', balances: 'balance', lines: 'budget', month_lines: 'budget', debts: 'loans', rules: 'move', households: 'now', members: 'device', safety: 'lock',
+  txns: 'spending', balances: 'balance', lines: 'budget', month_lines: 'budget', debts: 'loans', investments: 'invest', investment_values: 'invest', rules: 'move', households: 'goals',
+  members: 'device', safety: 'lock',
 };
 
 /** Everything that was changed, by whom, and a way to take it back. */
@@ -45,7 +47,10 @@ export function History() {
     if (cut && state === 'ready') void read(true);
   }, [cut, state, read]);
   const days = [...new Set(entries.map((e) => dayOf(e.at)))];
-  const who = (e: Entry) => (e.who === me.user_id ? 'You' : (data.members.find((m) => m.user_id === e.who)?.name ?? 'Outside the app'));
+  const who = (e: Entry) => {
+    const other = data.members.find((m) => m.user_id === e.who);
+    return e.who === me.user_id ? 'You' : other ? accountName(other.account) : 'Outside the app';
+  };
 
   return (
     <>

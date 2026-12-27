@@ -7,7 +7,9 @@ import { used } from './lock.ts';
 
 /* A stand-in for the database, in the memory of this page. It keeps the same history as the real one. */
 
-const LISTS = { txns: 'txns', balances: 'balances', lines: 'lines', month_lines: 'monthLines', debts: 'debts', rules: 'rules' } as const;
+const LISTS = {
+  txns: 'txns', balances: 'balances', lines: 'lines', month_lines: 'monthLines', debts: 'debts', rules: 'rules', investments: 'investments', investment_values: 'investmentValues',
+} as const;
 type Listed = keyof typeof LISTS;
 type Any = Record<string, unknown>;
 const keyOf = (row: unknown): string => ('id' in (row as Any) ? String((row as Any).id) : placeOf(row as { line_id: string; month: string }));

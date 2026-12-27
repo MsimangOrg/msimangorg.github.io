@@ -5,7 +5,9 @@ import { StoreProvider } from './data/store.tsx';
 import { Add } from './screens/Add.tsx';
 import { Budget } from './screens/Budget.tsx';
 import { CodeDoor, Door } from './screens/Door.tsx';
+import { Goals } from './screens/Goals.tsx';
 import { History } from './screens/History.tsx';
+import { Invest } from './screens/Invest.tsx';
 import { Loans } from './screens/Loans.tsx';
 import { Now } from './screens/Now.tsx';
 import { Security } from './screens/Security.tsx';
@@ -17,9 +19,11 @@ import { LockProvider } from './ui/Lock.tsx';
 const TABS: { place: string; name: string; icon: IconName }[] = [
   { place: 'now', name: 'Now', icon: 'now' },
   { place: 'budget', name: 'Budget', icon: 'budget' },
+  { place: 'spending', name: 'Spending', icon: 'spending' },
   { place: 'add', name: 'Update', icon: 'plus' },
   { place: 'loans', name: 'Loans', icon: 'loans' },
-  { place: 'spending', name: 'Spending', icon: 'spending' },
+  { place: 'goals', name: 'Goals', icon: 'goals' },
+  { place: 'invest', name: 'Invest', icon: 'invest' },
 ];
 const PLACES = [...TABS.map((t) => t.place), 'settings', 'security', 'history'];
 
@@ -61,10 +65,12 @@ function Frame() {
     <div className="app">
       <Screen key={place}>
         {place === 'now' && <Now />}
-        {place === 'budget' && <Budget />}
+        {place === 'budget' && <Budget key={where.show} show={where.show} />}
+        {place === 'spending' && <Spending key={where.show} show={where.show} />}
         {place === 'add' && <Add />}
         {place === 'loans' && <Loans />}
-        {place === 'spending' && <Spending key={where.show} show={where.show} />}
+        {place === 'goals' && <Goals />}
+        {place === 'invest' && <Invest />}
         {place === 'settings' && <Settings />}
         {place === 'security' && <Security show={where.show} />}
         {place === 'history' && <History />}

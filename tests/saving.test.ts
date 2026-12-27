@@ -123,6 +123,16 @@ describe('changing the budget', () => {
     expect(planned).toEqual([6000, 6000, 5000, 5000]);
   });
 
+  it('starts a new line in the month it was made for', () => {
+    const data = sampleData();
+    const changes = everyMonthFrom(data, line({ id: 'pets', grp: 'daily', slot: 'other', amount: 300, account: 'FNB' }), '2027-02-25');
+    // The amounts of single months belong to a line, so the line has to be there first.
+    expect(changes.map((c) => c.do)).toEqual(['save-line', 'set-months']);
+    const next = after(data, changes);
+    const pets = next.lines.find((l) => l.id === 'pets')!;
+    expect(['2026-12-25', '2027-01-25', '2027-02-25', '2027-03-25'].map((m) => plannedFor(pets, m, next.monthLines))).toEqual([0, 0, 300, 300]);
+  });
+
   it('drops a once-only amount for the month the new amount starts in', () => {
     const data = sampleData({ monthLines: [{ line_id: 'food', month: '2027-02-25', amount: 100 }] });
     const food = data.lines.find((l) => l.id === 'food')!;
@@ -144,9 +154,9 @@ describe('labels', () => {
     expect(due(null, '2027-01-25')).toBeNull();
   });
 
-  it('names twins after the person whose account it is', () => {
+  it('names twins after their account', () => {
     const wants = [line({ id: 'w1', name: 'Wants', grp: 'wants', slot: 'wants', amount: 1, account: 'FNB' }), line({ id: 'w2', name: 'Wants', grp: 'wants', slot: 'wants', amount: 1, account: 'Capitec' })];
-    expect(wants.map((w) => lineName(w, { lines: wants }))).toEqual(['Wants (Hubby)', 'Wants (Wifey)']);
+    expect(wants.map((w) => lineName(w, { lines: wants }))).toEqual(['Wants (FNB)', 'Wants (Capitec)']);
     expect(lineName(wants[0], { lines: [wants[0]] })).toBe('Wants');
   });
 

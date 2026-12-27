@@ -1,6 +1,6 @@
 import { useMemo, useState, type ReactNode } from 'react';
 import type { Figures } from '../data/balances.ts';
-import { applyChange, everyMonthFrom, newId, type Change } from '../data/changes.ts';
+import { everyMonthFrom, newId, type Change } from '../data/changes.ts';
 import { stillComing, withPayments } from '../data/once.ts';
 import { useStore } from '../data/store.tsx';
 import { ruleFrom, ruleMatches } from '../import/sort.ts';
@@ -8,10 +8,11 @@ import { OLDEST, fullDate, goodDate, monthRange } from '../lib/dates.ts';
 import { GROUPS, lineName, plural } from '../lib/labels.ts';
 import { asTyped, parseMoney, r2, rand, randCents } from '../lib/money.ts';
 import { accountsOf, earlyStarts, monthFor, usedMost } from '../lib/month.ts';
-import { outlook, payoffDates } from '../lib/outlook.ts';
+import { outlook } from '../lib/outlook.ts';
 import { overrideFor, plannedFor } from '../lib/plan.ts';
-import type { Data, Debt, Group, Line, Track, Txn } from '../lib/types.ts';
+import type { Debt, Group, Line, Track, Txn } from '../lib/types.ts';
 import { AFTER, BalanceFields, useBalance } from './balance.tsx';
+import { Effect } from './effect.tsx';
 import { Choice, Field, MoneyInput, RemoveButton, Sheet } from './kit.tsx';
 import { OnceSheet } from './OnceSheet.tsx';
 import { AMOUNT, DAY, submit, useSave } from './saving.tsx';
@@ -203,41 +204,19 @@ export function EntrySheet({ entry, start = {}, title, onClose, onAgain }: {
   );
 }
 
-/* ---------- what a change does to the payoff dates ---------- */
-
-const when = (date: string | null | undefined) => (date ? fullDate(date) : 'not within four years');
-
-/** Shows, before anything is saved, how a change moves the payoff dates. */
-export function Effect({ changes }: { changes: Change[] }) {
-  const { data, today } = useStore();
-  const datesFor = (d: Data) => payoffDates(d, outlook(d, today));
-  const before = useMemo(() => datesFor(data), [data, today]);
-  const after = datesFor(changes.reduce(applyChange, data));
-  if (!before || !after) return null;
-  const rows = ([['Overdraft closed', 'overdraft'], ['All loans gone', 'loans'], ['Car paid off', 'car']] as const).filter(([, k]) => after[k] !== undefined && before[k] !== after[k]);
-  return (
-    <div className="notice" role="status">
-      <div className="grow">
-        {rows.length === 0 ? (
-          <p>Your payoff dates stay the same.</p>
-        ) : (
-          rows.map(([label, k]) => (
-            <p key={k}>
-              <b>{label}:</b> {when(after[k])}{before[k] !== undefined && <span className="soft"> instead of {when(before[k])}</span>}
-            </p>
-          ))
-        )}
-      </div>
-    </div>
-  );
-}
-
 /* ---------- one budget line ---------- */
 
 /** Lines the app counts on. They can change, but not go. */
 const FIXED = new Set(['salary', 'interest', 'car', 'loan', 'passthrough', 'transfer']);
 
-export function LineSheet({ line, month, group, onClose }: { line?: Line; month: string; group?: Group; onClose: () => void }) {
+export function LineSheet({ line, month, group, investment = null, onClose }: {
+  line?: Line;
+  month: string;
+  /** For a new line: the part of the budget it belongs to, and the investment it goes into. */
+  group?: Group;
+  investment?: string | null;
+  onClose: () => void;
+}) {
   const { data, me } = useStore();
   const { busy, save } = useSave(onClose);
   const planned = line ? plannedFor(line, month, data.monthLines) : 0;
@@ -250,8 +229,10 @@ export function LineSheet({ line, month, group, onClose }: { line?: Line; month:
   const [track, setTrack] = useState<Track>(line?.track ?? 'bill');
   const [due, setDue] = useState(line?.due_day ? String(line.due_day) : '');
   const [note, setNote] = useState(line?.note ?? '');
+  const [into, setInto] = useState(line ? line.investment_id : investment);
   const [tried, setTried] = useState(false);
 
+  const places = data.investments.filter((i) => !i.archived || i.id === line?.investment_id);
   const size = parseMoney(amount);
   const amountOk = size !== null && size >= 0;
   const day = due.trim() ? Number(due) : null;
@@ -264,6 +245,7 @@ export function LineSheet({ line, month, group, onClose }: { line?: Line; month:
     account,
     track,
     due_day: day,
+    investment_id: grp === 'saving' ? into : null,
     amount: span === 'every' && amountOk ? size : (line?.amount ?? size ?? 0),
   };
   const changes: Change[] =
@@ -308,9 +290,17 @@ export function LineSheet({ line, month, group, onClose }: { line?: Line; month:
             options={[{ value: 'every', label: 'Every month' }, { value: 'month', label: 'Only this month' }]}
           />
         )}
-        {amountOk && (!line ? size > 0 : size !== planned || (span === 'every' && size !== line.amount)) && <Effect changes={changes} />}
+        {grp === 'saving' && places.length > 0 && (
+          <Field label="Goes into">
+            <select value={into ?? ''} onChange={(e) => setInto(e.target.value || null)}>
+              {places.map((i) => <option key={i.id} value={i.id}>{i.name}</option>)}
+              <option value="">Something that is not on the Invest tab</option>
+            </select>
+          </Field>
+        )}
+        {amountOk && (!line ? size > 0 : size !== planned || (span === 'every' && size !== line.amount)) && <Effect changes={changes} month={month} />}
         <details>
-          <summary>Name, account and due day</summary>
+          <summary>{line ? 'Name, account and due day' : 'Account and due day'}</summary>
           {line && (
             <Field label="Name" bad={tried && !name.trim() ? 'Give it a name.' : null}>
               <input value={name} maxLength={60} onChange={(e) => setName(e.target.value)} />
@@ -357,34 +347,43 @@ export function DebtSheet({ debt, onClose, hint }: { debt?: Debt; onClose: () =>
   const [rate, setRate] = useState(debt ? percent(debt.rate) : '');
   const [instalment, setInstalment] = useState(line ? asTyped(line.amount) : '');
   const [limit, setLimit] = useState(debt?.credit_limit != null ? asTyped(debt.credit_limit) : '');
+  const [own, setOwn] = useState<'plan' | 'own'>(debt?.extra != null ? 'own' : 'plan');
+  const [extra, setExtra] = useState(debt?.extra != null ? asTyped(debt.extra) : '');
   const [account, setAccount] = useState(debt?.account ?? me.account);
   const [tried, setTried] = useState(false);
+  // The same as long as the form is open, so trying again after a dropped signal adds nothing twice.
+  const [id] = useState(newId);
+  const [lineId] = useState(newId);
 
   const owedSize = parseMoney(owed);
   const rateSize = parseMoney(rate.replace('%', ''));
   const paySize = parseMoney(instalment);
   const limitSize = parseMoney(limit);
+  const extraSize = own === 'plan' ? null : parseMoney(extra);
+  const extraOk = own === 'plan' || (extraSize !== null && extraSize >= 0);
   const rateOk = rateSize !== null && rateSize >= 0 && rateSize < 100;
   const dateOk = goodDate(date, today);
   const ok = isOverdraft
     ? limitSize !== null && limitSize >= 0 && rateOk
-    : name.trim() !== '' && owedSize !== null && owedSize >= 0 && rateOk && paySize !== null && paySize >= 0 && dateOk;
+    : name.trim() !== '' && owedSize !== null && owedSize >= 0 && rateOk && paySize !== null && paySize >= 0 && extraOk && dateOk;
 
   const changes = (): Change[] => {
-    if (isOverdraft) return [{ do: 'save-debt', debt: { ...debt, credit_limit: limitSize, rate: rateSize! / 100 } }];
-    const base: Debt = debt ?? { id: newId(), kind: 'loan', name: '', balance: null, balance_on: null, rate: 0, fee: 0, account, credit_limit: null, note: '', sort: 5 };
+    if (isOverdraft) return [{ do: 'save-debt', debt: { ...debt, credit_limit: limitSize, began: debt.began ?? debt.credit_limit ?? limitSize, rate: rateSize! / 100 } }];
+    const base: Debt = debt ?? { id, kind: 'loan', name: '', balance: null, balance_on: null, rate: 0, fee: 0, extra: null, account, credit_limit: null, began: null, note: '', sort: 5 };
     const next: Debt = {
       ...base,
       name: name.trim(),
       rate: Math.round(rateSize! * 100) / 10_000,
       account,
+      extra: extraSize,
+      began: base.began ?? base.balance ?? owedSize,
       // Keep the date when only something else changed, so payments since then still count.
       ...(owedSize !== debt?.balance || date !== today ? { balance: owedSize, balance_on: date } : {}),
     };
     const saved: Change[] = [{ do: 'save-debt', debt: next }];
     if (!line) {
       const sort = Math.max(0, ...data.lines.filter((l) => l.grp === 'loans').map((l) => l.sort)) + 1;
-      saved.push({ do: 'save-line', line: { id: newId(), grp: 'loans', slot: 'loan', name: next.name, amount: paySize!, account, track: 'bill', due_day: 25, note: '', last_actual: null, debt_id: next.id, sort, archived: false } });
+      saved.push({ do: 'save-line', line: { id: lineId, grp: 'loans', slot: 'loan', name: next.name, amount: paySize!, account, track: 'bill', due_day: 25, note: '', last_actual: null, debt_id: next.id, investment_id: null, sort, archived: false } });
     } else if (line.amount !== paySize) {
       saved.push({ do: 'save-line', line: { ...line, amount: paySize! } });
     }
@@ -422,13 +421,28 @@ export function DebtSheet({ debt, onClose, hint }: { debt?: Debt; onClose: () =>
             <Field label="Monthly instalment" bad={tried && paySize === null ? AMOUNT : null}>
               <MoneyInput value={instalment} onChange={setInstalment} />
             </Field>
+            <Choice
+              label="Extra on top of it, every payday"
+              value={own}
+              onChange={setOwn}
+              options={[{ value: 'plan', label: debt?.kind === 'car' ? 'Only what is over' : 'The app works it out' }, { value: 'own', label: 'An amount I choose' }]}
+            />
+            {own === 'own' ? (
+              <Field label="Extra every payday" bad={tried && !extraOk ? AMOUNT : null}>
+                <MoneyInput value={extra} onChange={setExtra} />
+              </Field>
+            ) : (
+              <p className="small soft" style={{ marginTop: 6 }}>
+                {debt?.kind === 'car' ? 'Nothing extra until the overdraft and the loans are gone. Then everything that is over goes to the car.' : 'The same amount every payday, just enough to be done by your goal.'}
+              </p>
+            )}
           </>
         )}
         <Field label="Interest rate a year, in %" bad={tried && !rateOk ? 'Type a percentage, like 21.25.' : null} hint="It is on your loan statement or quote.">
           <input inputMode="decimal" value={rate} onChange={(e) => setRate(e.target.value)} />
         </Field>
         {!debt && <Choice label="Paid from" value={account} onChange={setAccount} options={accountsOf(data).map((a) => ({ value: a, label: a }))} />}
-        {ok && !isOverdraft && <Effect changes={changes()} />}
+        {ok && <Effect changes={changes()} />}
         <div className="actions">
           <button className="button" disabled={busy}>{busy ? 'Saving…' : 'Save'}</button>
         </div>

@@ -244,19 +244,25 @@ describe('paid in another month than planned', () => {
 
 describe('room for surprises', () => {
   const view = outlook(family(), TODAY);
-  it('is the most a cost can be with the loans still on time', () => {
+  const late = (data: Data) => Object.entries(outlook(data, TODAY).plan!.late).filter(([, is]) => is).map(([kind]) => kind);
+
+  it('is the most a cost can be with every goal still on time', () => {
+    expect(late(family())).toEqual([]);
     for (const month of [NOW, FEB, MAR]) {
       const room = roomFor(view, month)!;
       expect(room).toBeGreaterThan(0);
-      expect(outlook(add(family(), { month, amount: room }), TODAY).plan!.onTime).toBe(true);
-      expect(outlook(add(family(), { month, amount: room + 5 }), TODAY).plan!.onTime).toBe(false);
+      expect(late(add(family(), { month, amount: room }))).toEqual([]);
+      expect(late(add(family(), { month, amount: room + 5 }))).not.toEqual([]);
     }
   });
 
-  it('is nothing when the plan is late, and does not matter once the loans are gone', () => {
-    const late = family({ household: { ...family().household, loans_by: '2027-03-25' } });
-    expect(roomFor(outlook(late, TODAY), FEB)).toBe(0);
-    expect(roomFor(view, '2027-08-25')).toBeNull();
+  it('only looks at goals that can still be made, and at none once their dates are behind you', () => {
+    const missed = family({ household: { ...family().household, loans_by: NOW } });
+    expect(late(missed)).toEqual(['loan']);
+    const room = roomFor(outlook(missed, TODAY), FEB)!;
+    expect(late(add(missed, { month: FEB, amount: room }))).toEqual(['loan']);
+    expect(late(add(missed, { month: FEB, amount: room + 5 })).length).toBeGreaterThan(1);
+    expect(roomFor(view, '2028-01-25')).toBeNull();
   });
 });
 
