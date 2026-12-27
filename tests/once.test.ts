@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { applyChange, type Change } from '../src/data/changes.ts';
+import { applyChange, dropLine, type Change } from '../src/data/changes.ts';
 import { leftOpen, onceCosts, openFrom, potName, potsFor, removeOnce, saveOnce, settleOpen, spread, stillComing, takenFrom, withPayments, type OnceDraft, type Pot } from '../src/data/once.ts';
 import { r2 } from '../src/lib/money.ts';
 import { outlook, roomFor } from '../src/lib/outlook.ts';
-import { monthTotals, plannedFor } from '../src/lib/plan.ts';
+import { inBudget, monthTotals, plannedFor } from '../src/lib/plan.ts';
 import type { Data } from '../src/lib/types.ts';
 import { balance, line, sampleData, txn } from './sample.ts';
 
@@ -151,6 +151,16 @@ describe('changing your mind', () => {
     const touched = applyChange(next, { do: 'set-months', rows: [{ line_id: 's1', month: FEB, amount: 800 }] });
     const gone = after(touched, removeOnce(touched, outlook(touched, TODAY), onceCosts(touched)[0]));
     expect(['s1', 's2'].map((id) => planned(gone, id, FEB))).toEqual([1000, 1000]);
+  });
+
+  it('does not bring back an item that left the budget in the meantime', () => {
+    const next = add(family(), { pots: ['wants'] });
+    const without = after(next, dropLine(next, next.lines.find((l) => l.id === 'w1')!, FEB, 'every'));
+    expect(potsFor(without, outlook(without, TODAY), draft({ month: MAR })).wants).toBe(400);
+    const gone = after(without, removeOnce(without, outlook(without, TODAY), onceCosts(without)[0]));
+    const [w1, w2] = ['w1', 'w2'].map((id) => gone.lines.find((l) => l.id === id)!);
+    expect([w1, w2].map((l) => inBudget(l, FEB, gone.monthLines))).toEqual([false, true]);
+    expect(planned(gone, 'w2', FEB)).toBe(400);
   });
 
   it('leaves the parts that are behind you alone', () => {

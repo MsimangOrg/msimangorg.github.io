@@ -24,6 +24,7 @@ export interface Line {
   /** The investment this money goes into. */
   investment_id: string | null;
   sort: number;
+  /** Taken out of the budget. It still counts in the pay months that have their own amount for it. */
   archived: boolean;
 }
 

@@ -1,13 +1,13 @@
 import { useMemo, useState, type ReactNode } from 'react';
 import type { Figures } from '../data/balances.ts';
-import { everyMonthFrom, newId, type Change } from '../data/changes.ts';
+import { blankLine, dropLine, newId, saveLine, type Change, type Span } from '../data/changes.ts';
 import { stillComing, withPayments } from '../data/once.ts';
 import { useStore } from '../data/store.tsx';
 import { ruleFrom, ruleMatches } from '../import/sort.ts';
-import { OLDEST, fullDate, goodDate, monthRange } from '../lib/dates.ts';
+import { OLDEST, fullDate, goodDate, monthName, monthRange } from '../lib/dates.ts';
 import { GROUPS, lineName, plural } from '../lib/labels.ts';
 import { asTyped, parseMoney, r2, rand, randCents } from '../lib/money.ts';
-import { accountsOf, earlyStarts, monthFor, usedMost } from '../lib/month.ts';
+import { accountsOf, earlyStarts, linesOn, monthFor, usedMost } from '../lib/month.ts';
 import { outlook } from '../lib/outlook.ts';
 import { overrideFor, plannedFor } from '../lib/plan.ts';
 import type { Debt, Group, Line, Track, Txn } from '../lib/types.ts';
@@ -21,8 +21,10 @@ import { AMOUNT, DAY, submit, useSave } from './saving.tsx';
 
 const NEW = 'new';
 
-export function LineSelect({ value, account, onChange, onNew, moneyIn = false, label = 'What was it for?' }: {
+export function LineSelect({ value, on, account, onChange, onNew, moneyIn = false, label = 'What was it for?' }: {
   value: string | null;
+  /** The day of the payment. What has gone out of the budget since is still there for older ones. */
+  on: string;
   /** The account it went out of or into. Its usual places come first. */
   account: string;
   onChange: (id: string | null) => void;
@@ -36,6 +38,7 @@ export function LineSelect({ value, account, onChange, onNew, moneyIn = false, l
   const outside = GROUPS.filter((g) => g.id === 'passthrough');
   const rest = GROUPS.filter((g) => g.id !== 'income' && g.id !== 'passthrough');
   const usual = usedMost(data, account, moneyIn, today);
+  const there = new Set(linesOn(data)(on || today, account));
   return (
     <select aria-label={label} className={value ? undefined : 'empty'} value={value ?? ''} onChange={(e) => (e.target.value === NEW ? onNew!() : onChange(e.target.value || null))}>
       <option value="">Choose what it was for</option>
@@ -45,7 +48,7 @@ export function LineSelect({ value, account, onChange, onNew, moneyIn = false, l
         </optgroup>
       )}
       {(moneyIn ? [...income, ...outside, ...rest] : [...rest, ...outside, ...income]).map((g) => {
-        const lines = data.lines.filter((l) => l.grp === g.id && (l.id === value || (!l.archived && (g.id !== 'once' || stillComing(l, data, today)))));
+        const lines = data.lines.filter((l) => l.grp === g.id && (l.id === value || (there.has(l) && (g.id !== 'once' || stillComing(l, data, today)))));
         const more = g.id === 'once' && onNew;
         return lines.length || more ? (
           <optgroup key={g.id} label={g.name}>
@@ -161,6 +164,7 @@ export function EntrySheet({ entry, start = {}, title, onClose, onAgain }: {
         <Field label="Category">
           <LineSelect
             value={lineId}
+            on={date}
             account={account}
             onChange={setLineId}
             moneyIn={way === 'in'}
@@ -207,7 +211,28 @@ export function EntrySheet({ entry, start = {}, title, onClose, onAgain }: {
 /* ---------- one budget line ---------- */
 
 /** Lines the app counts on. They can change, but not go. */
-const FIXED = new Set(['salary', 'interest', 'car', 'loan', 'passthrough', 'transfer']);
+export const FIXED = new Set(['salary', 'interest', 'car', 'loan', 'passthrough', 'transfer']);
+
+/** One month only, or that month and all after it: "Only January", "From January on". */
+export function SpanChoice({ value, onChange, month }: { value: Span; onChange: (v: Span) => void; month: string }) {
+  const name = monthName(month, month);
+  return <Choice label="Change it for" value={value} onChange={onChange} options={[{ value: 'every', label: `From ${name} on` }, { value: 'month', label: `Only ${name}` }]} />;
+}
+
+/** The investment that a savings line puts its money in. */
+export function IntoSelect({ value, was = null, onChange }: { value: string | null; was?: string | null; onChange: (v: string | null) => void }) {
+  const { data } = useStore();
+  const places = data.investments.filter((i) => !i.archived || i.id === was);
+  if (!places.length) return null;
+  return (
+    <Field label="Goes into">
+      <select value={value ?? ''} onChange={(e) => onChange(e.target.value || null)}>
+        {places.map((i) => <option key={i.id} value={i.id}>{i.name}</option>)}
+        <option value="">Something that is not on the Invest tab</option>
+      </select>
+    </Field>
+  );
+}
 
 export function LineSheet({ line, month, group, investment = null, onClose }: {
   line?: Line;
@@ -220,47 +245,40 @@ export function LineSheet({ line, month, group, investment = null, onClose }: {
   const { data, me } = useStore();
   const { busy, save } = useSave(onClose);
   const planned = line ? plannedFor(line, month, data.monthLines) : 0;
+  /** What it costs in other months. An item that is in this month only has no such amount. */
+  const normal = line && !line.archived ? line.amount : planned;
+  // The same as long as the form is open, so trying again after a dropped signal adds nothing twice.
+  const [id] = useState(newId);
   const [name, setName] = useState(line?.name ?? '');
   const [amount, setAmount] = useState(line ? asTyped(planned) : '');
   const [grp, setGrp] = useState<Group>(line?.grp ?? group ?? 'home');
   // An amount that is only for this month must not become the amount of every month by accident.
-  const [span, setSpan] = useState<'month' | 'every'>(line && overrideFor(line, month, data.monthLines) ? 'month' : 'every');
+  const [span, setSpan] = useState<Span>(line && overrideFor(line, month, data.monthLines) ? 'month' : 'every');
   const [account, setAccount] = useState(line?.account ?? me.account);
-  const [track, setTrack] = useState<Track>(line?.track ?? 'bill');
+  const [track, setTrack] = useState<Track | null>(line?.track ?? null);
   const [due, setDue] = useState(line?.due_day ? String(line.due_day) : '');
   const [note, setNote] = useState(line?.note ?? '');
   const [into, setInto] = useState(line ? line.investment_id : investment);
   const [tried, setTried] = useState(false);
 
-  const places = data.investments.filter((i) => !i.archived || i.id === line?.investment_id);
   const size = parseMoney(amount);
-  const amountOk = size !== null && size >= 0;
+  // With nothing for its only month, a new one would be in no month at all.
+  const amountOk = size !== null && size >= 0 && !(!line && span === 'month' && size === 0);
   const day = due.trim() ? Number(due) : null;
   const dayOk = day === null || (Number.isInteger(day) && day >= 1 && day <= 31);
-  const next: Line = {
-    ...(line ?? { id: newId(), slot: 'other', last_actual: null, debt_id: null, archived: false, sort: Math.max(0, ...data.lines.filter((l) => l.grp === grp).map((l) => l.sort)) + 1 }),
-    grp,
-    name: name.trim(),
-    note: note.trim(),
-    account,
-    track,
-    due_day: day,
-    investment_id: grp === 'saving' ? into : null,
-    amount: span === 'every' && amountOk ? size : (line?.amount ?? size ?? 0),
-  };
-  const changes: Change[] =
-    span === 'every' || !line
-      ? everyMonthFrom(data, next, month)
-      : [{ do: 'save-line', line: next }, { do: 'set-months', rows: [{ line_id: line.id, month, amount: size === line.amount ? null : size }] }];
-  const changeSpan = (to: 'month' | 'every') => {
+  const base = line ?? blankLine(data, id, grp, account);
+  const next: Line = { ...base, grp, name: name.trim(), note: note.trim(), account, track: track ?? base.track, due_day: day, investment_id: grp === 'saving' ? into : null };
+  const changes: Change[] = saveLine(data, next, amountOk ? size : planned, month, span);
+  const changeSpan = (to: Span) => {
     // Show the amount that goes with the choice, unless someone has typed another one.
-    if (line && size === (span === 'month' ? planned : line.amount)) setAmount(asTyped(to === 'month' ? planned : line.amount));
+    if (line && size === (span === 'month' ? planned : normal)) setAmount(asTyped(to === 'month' ? planned : normal));
     setSpan(to);
   };
   const isDebt = line?.debt_id != null;
+  const called = monthName(month, month);
 
   return (
-    <Sheet title={line ? lineName(line, data) : 'New budget line'} onClose={onClose}>
+    <Sheet title={line ? lineName(line, data) : 'New item in the budget'} onClose={onClose}>
       <form
         onSubmit={submit(() => {
           setTried(true);
@@ -282,23 +300,10 @@ export function LineSheet({ line, month, group, investment = null, onClose }: {
         <Field label="Amount" bad={tried && !amountOk ? AMOUNT : null} hint={line?.last_actual ? `${rand(line.last_actual)} in the last month before this budget.` : undefined}>
           <MoneyInput value={amount} onChange={setAmount} first={!!line} />
         </Field>
-        {line && (
-          <Choice
-            label="Change it for"
-            value={span}
-            onChange={changeSpan}
-            options={[{ value: 'every', label: 'Every month' }, { value: 'month', label: 'Only this month' }]}
-          />
-        )}
-        {grp === 'saving' && places.length > 0 && (
-          <Field label="Goes into">
-            <select value={into ?? ''} onChange={(e) => setInto(e.target.value || null)}>
-              {places.map((i) => <option key={i.id} value={i.id}>{i.name}</option>)}
-              <option value="">Something that is not on the Invest tab</option>
-            </select>
-          </Field>
-        )}
-        {amountOk && (!line ? size > 0 : size !== planned || (span === 'every' && size !== line.amount)) && <Effect changes={changes} month={month} />}
+        <SpanChoice value={span} onChange={changeSpan} month={month} />
+        <p className="small soft" style={{ marginTop: 6 }}>{called} runs from {monthRange(month)}.</p>
+        {grp === 'saving' && <IntoSelect value={into} was={line?.investment_id} onChange={setInto} />}
+        {amountOk && (!line ? size > 0 : size !== planned || (span === 'every' && size !== normal)) && <Effect changes={changes} month={month} />}
         <details>
           <summary>{line ? 'Name, account and due day' : 'Account and due day'}</summary>
           {line && (
@@ -309,7 +314,7 @@ export function LineSheet({ line, month, group, investment = null, onClose }: {
           <Choice label="Account" value={account} onChange={setAccount} options={accountsOf(data).map((a) => ({ value: a, label: a }))} />
           <Choice
             label="How it is paid"
-            value={track}
+            value={track ?? base.track}
             onChange={setTrack}
             options={[{ value: 'bill', label: 'Once a month' }, { value: 'spend', label: 'Bit by bit' }]}
           />
@@ -322,11 +327,13 @@ export function LineSheet({ line, month, group, investment = null, onClose }: {
         </details>
         <div className="actions">
           {line && !FIXED.has(line.slot) && !isDebt && (
-            <RemoveButton label="Remove line" onRemove={() => void save([{ do: 'save-line', line: { ...line, archived: true } }], `${line.name} removed.`)} />
+            <RemoveButton
+              label={span === 'month' ? `Leave out of ${called}` : `Remove from ${called} on`}
+              onRemove={() => void save(dropLine(data, line, month, span), `${line.name} is out of ${span === 'month' ? called : `the budget from ${called} on`}.`)}
+            />
           )}
           <button className="button" disabled={busy}>{busy ? 'Saving…' : 'Save'}</button>
         </div>
-        {line && span === 'month' && <p className="small soft" style={{ marginTop: 12 }}>This month is {monthRange(month)}.</p>}
       </form>
     </Sheet>
   );
@@ -382,8 +389,7 @@ export function DebtSheet({ debt, onClose, hint }: { debt?: Debt; onClose: () =>
     };
     const saved: Change[] = [{ do: 'save-debt', debt: next }];
     if (!line) {
-      const sort = Math.max(0, ...data.lines.filter((l) => l.grp === 'loans').map((l) => l.sort)) + 1;
-      saved.push({ do: 'save-line', line: { id: lineId, grp: 'loans', slot: 'loan', name: next.name, amount: paySize!, account, track: 'bill', due_day: 25, note: '', last_actual: null, debt_id: next.id, investment_id: null, sort, archived: false } });
+      saved.push({ do: 'save-line', line: { ...blankLine(data, lineId, 'loans', account), slot: 'loan', name: next.name, amount: paySize!, due_day: 25, debt_id: next.id } });
     } else if (line.amount !== paySize) {
       saved.push({ do: 'save-line', line: { ...line, amount: paySize! } });
     }

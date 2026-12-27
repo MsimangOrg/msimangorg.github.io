@@ -3,8 +3,8 @@ import { useStore } from '../data/store.tsx';
 import type { Change } from '../data/changes.ts';
 import { fullDate, goalDates, longDate, shortDate, parts } from '../lib/dates.ts';
 import { goalsOf, isDebtGoal, shareOf, type DebtGoal, type Goal } from '../lib/goals.ts';
-import { goesIn } from '../lib/invest.ts';
-import { oldWords, plural } from '../lib/labels.ts';
+import { stepsIn } from '../lib/invest.ts';
+import { inWords, oldWords, plural } from '../lib/labels.ts';
 import { rand } from '../lib/money.ts';
 import { extraToMakeIt, firstExtra, freeFrom, outlook, type Outlook } from '../lib/outlook.ts';
 import { limitSteps } from '../lib/plan.ts';
@@ -74,8 +74,8 @@ function nextStep(goal: Goal, data: Data, view: Outlook): string {
   const { plan, from } = view;
   if (goal.done || goal.unknown || !plan) return '';
   if (!isDebtGoal(goal)) {
-    const more = goesIn(data, view, goal.investment, from);
-    return more > 0 ? `${rand(more)} goes in every payday.` : 'Nothing goes in yet. You can change that on the Invest tab.';
+    const steps = stepsIn(data, view, [goal.investment]);
+    return inWords(steps, from) + (steps.some((s) => s.amount) ? '' : ' You can change that on the Invest tab.');
   }
   const [first] = goal.debts;
   if (goal.kind === 'overdraft') {

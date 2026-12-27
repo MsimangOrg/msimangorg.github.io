@@ -1,17 +1,20 @@
 import { useMemo, useState } from 'react';
 import { useStore } from '../data/store.tsx';
-import { fullDate, monthShort, parts, shortDate } from '../lib/dates.ts';
-import { goesIn, linesInto, valuesOf, worthOf } from '../lib/invest.ts';
-import { accountName, daysAgo, listOf } from '../lib/labels.ts';
+import { fullDate, longDate, monthShort, nextMonth, parts, shortDate } from '../lib/dates.ts';
+import { linesInto, stepsIn, valuesOf, worthOf, type Step } from '../lib/invest.ts';
+import { accountName, daysAgo, inWords, listOf } from '../lib/labels.ts';
 import { r2, rand } from '../lib/money.ts';
+import { accountsOf } from '../lib/month.ts';
 import { freeFrom, outlook, type Outlook } from '../lib/outlook.ts';
-import { plannedFor } from '../lib/plan.ts';
+import { inBudget, plannedFor } from '../lib/plan.ts';
 import type { Data, Investment, Line } from '../lib/types.ts';
 import { LineSheet } from '../ui/forms.tsx';
 import { InvestmentSheet, PERCENT, ValueSheet, asPercent, parsePercent } from '../ui/invest.tsx';
 import { Choice, Field, Icon, Meter } from '../ui/kit.tsx';
 import { StackChart, type ChartColumn } from '../ui/StackChart.tsx';
 
+/** The first payday without debts, and what is free every month from then on. */
+type Free = ReturnType<typeof freeFrom>;
 type Open = { is: 'new' } | { is: 'change' | 'value' | 'put-in'; investment: Investment } | { is: 'line'; line: Line };
 
 /** Savings and investments: what is in them, what goes in, and what they can grow to. Only arithmetic, never advice. */
@@ -21,7 +24,8 @@ export function Invest() {
   const [open, setOpen] = useState<Open | null>(null);
   const list = data.investments.filter((i) => !i.archived);
   const total = r2(list.reduce((sum, i) => sum + worthOf(data, i.id).amount, 0));
-  const monthly = list.reduce((sum, i) => sum + goesIn(data, view, i, view.from), 0);
+  const steps = useMemo(() => stepsIn(data, view, data.investments.filter((i) => !i.archived)), [data, view]);
+  const toGo = r2(view.status.lines.filter((s) => list.some((i) => i.id === s.line.investment_id)).reduce((sum, s) => sum + s.left, 0));
   const free = freeFrom(data, view);
   const close = () => setOpen(null);
 
@@ -32,24 +36,22 @@ export function Invest() {
           <div className="band-top"><h1>Invest</h1></div>
           <p className="hero-label">Saved and invested</p>
           <strong className="hero">{rand(total)}</strong>
-          <p className="hero-more">
-            <b>{rand(monthly)}</b> goes in every payday.
-            {free && free.amount > 0 && <> From {fullDate(free.month)} another <b>{rand(free.amount)}</b> a month comes free, because every debt is gone.</>}
-          </p>
+          <p className="hero-more">{inWords(steps, view.from)}{toGo > 0 && ` ${rand(toGo)} still has to go in this month.`}</p>
         </div>
       </header>
       <main className="page two">
         <div>
+          {list.length > 0 && <When view={view} list={list} steps={steps} free={free} />}
           <section className="section">
             <header><h2>What you have</h2></header>
             {!list.length && <p className="soft">Add where you save or invest, like GoalSave, a unit trust or a retirement annuity.</p>}
             <ul className="rows">
-              {list.map((i) => <Card key={i.id} investment={i} view={view} onOpen={setOpen} />)}
+              {list.map((i) => <Card key={i.id} investment={i} view={view} free={free} onOpen={setOpen} />)}
             </ul>
             <div className="actions"><button className="button quiet" onClick={() => setOpen({ is: 'new' })}>Add savings or an investment</button></div>
           </section>
         </div>
-        <div>{list.length > 0 && <Growth view={view} list={list} free={free} />}</div>
+        <div>{list.length > 0 && <Growth view={view} list={list} steps={steps} free={free} />}</div>
       </main>
       {open?.is === 'new' && <InvestmentSheet onClose={close} />}
       {open?.is === 'change' && <InvestmentSheet investment={open.investment} onClose={close} />}
@@ -60,10 +62,51 @@ export function Invest() {
   );
 }
 
-function Card({ investment: i, view, onOpen }: { investment: Investment; view: Outlook; onOpen: (o: Open) => void }) {
+/** What goes in from which payday on. The saving starts long before the debts are gone, and here nobody has to guess that. */
+function When({ view, list, steps, free }: { view: Outlook; list: Investment[]; steps: Step[]; free: Free }) {
+  const { data } = useStore();
+  const later = list.reduce((sum, i) => sum + i.later, 0);
+  const last = steps[steps.length - 1];
+  // The end of the debts is told too when nothing more goes in from then on.
+  const all = free && free.amount > 0 && last.from !== free.month ? [...steps, { ...last, from: free.month }] : steps;
+  /** Whether the next payday brings another amount again. */
+  const once = (n: number) => all[n + 1]?.from === nextMonth(all[n].from);
+  const when = ({ from, amount }: Step, n: number): string => {
+    if (from === view.month) return amount > 0 && !once(n) ? 'Every payday now' : 'This month';
+    return once(n) ? `Only on ${fullDate(from)}` : `From ${fullDate(from)}`;
+  };
+  const about = ({ from, amount }: Step): string => {
+    if (from === view.month && amount === 0) return `Nothing is planned until ${longDate(view.status.end)}.`;
+    if (from === free?.month) return `Every debt is gone, so ${rand(free.amount)} a month comes free. ${later > 0 ? `${rand(later)} of that goes in here too.` : 'How much of that goes in here too is up to you. You can choose it below.'}`;
+    const by = accountsOf(data).map((account) => ({
+      account,
+      amount: list.flatMap((i) => linesInto(data, i.id)).filter((l) => l.account === account).reduce((sum, l) => sum + plannedFor(l, from, data.monthLines), 0),
+    }));
+    const split = listOf(by.filter((a) => a.amount > 0).map((a) => `${rand(a.amount)} from the ${accountName(a.account)}`));
+    return amount === 0 ? 'Nothing goes in.' : `${split}. This is in your budget.`;
+  };
+  return (
+    <section className="section">
+      <header><h2>What goes in every payday</h2></header>
+      <ul className="rows">
+        {all.map((step, n) => (
+          <li key={step.from} className="row">
+            <span className="grow">
+              <span className="name">{when(step, n)}</span>
+              <span className="sub">{about(step)}</span>
+            </span>
+            <span className="amount num">{rand(step.amount)}</span>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+function Card({ investment: i, view, free, onOpen }: { investment: Investment; view: Outlook; free: Free; onOpen: (o: Open) => void }) {
   const { data, today } = useStore();
   const { amount, from, since } = worthOf(data, i.id);
-  const lines = linesInto(data, i.id);
+  const lines = linesInto(data, i.id).filter((l) => inBudget(l, view.from, data.monthLines));
   const facts = [i.place, from ? `updated ${daysAgo(from.on_date, today)}${since ? `, and ${rand(Math.abs(since))} ${since > 0 ? 'went in' : 'came out'} after that` : ''}` : since ? 'counted from your payments' : 'nothing filled in yet'];
   return (
     <li className="item">
@@ -81,13 +124,13 @@ function Card({ investment: i, view, onOpen }: { investment: Investment; view: O
         {lines.map((l) => (
           <li key={l.id}>
             <button className="row" onClick={() => onOpen({ is: 'line', line: l })}>
-              <span className="grow">From the {accountName(l.account)} every payday</span>
+              <span className="grow">From the {accountName(l.account)} {l.archived ? `on ${longDate(view.from)}` : 'every payday'}</span>
               <span className="amount num">{rand(plannedFor(l, view.from, data.monthLines))}</span>
               <Icon name="next" size={20} />
             </button>
           </li>
         ))}
-        {i.later > 0 && <li className="row"><span className="grow">More every payday, once the debts are gone</span><span className="amount num">{rand(i.later)}</span></li>}
+        {i.later > 0 && <li className="row"><span className="grow">Extra every payday once the debts are gone{free && `, from ${fullDate(free.month)}`}</span><span className="amount num">{rand(i.later)}</span></li>}
       </ul>
       <p className="links">
         <button className="link" onClick={() => onOpen({ is: 'value', investment: i })}>Update the amount</button>
@@ -104,8 +147,8 @@ const YEARS = [5, 10, 20] as const;
 const COLUMNS = 10;
 type Span = `${(typeof YEARS)[number]}`;
 
-/** What one investment gets of the money that comes free, and what everything together then comes to. */
-function Growth({ view, list, free }: { view: Outlook; list: Investment[]; free: { month: string; amount: number } | null }) {
+/** What everything together can come to, and what one investment gets of the money that comes free. */
+function Growth({ view, list, steps, free }: { view: Outlook; list: Investment[]; steps: Step[]; free: Free }) {
   const [into, setInto] = useState(() => (list.find((i) => i.later > 0) ?? list[0]).id);
   const chosen = list.find((i) => i.id === into) ?? list[0];
   const others = list.reduce((sum, i) => sum + (i.id === chosen.id ? 0 : i.later), 0);
@@ -113,22 +156,18 @@ function Growth({ view, list, free }: { view: Outlook; list: Investment[]; free:
   return (
     <section className="section">
       <header><h2>What it can grow to</h2></header>
-      {free && most > 0 ? (
-        <p>From {fullDate(free.month)} your debts take nothing any more, and {rand(free.amount)} a month is free. Slide how much of it you want to put away.</p>
-      ) : (
-        <p>With what goes in every payday now.{!free && ' Once the app can see when every debt is gone, you can also plan here what to do with that money.'}</p>
-      )}
+      <p>{inWords(steps, view.from)} That counts here from the first day.{!free && ' Once the app can see when every debt is gone, you can also plan here what to do with the money that comes free.'}</p>
       {list.length > 1 && (
-        <Field label="Put it in">
+        <Field label="Which one do you want to plan?">
           <select value={chosen.id} onChange={(e) => setInto(e.target.value)}>{list.map((i) => <option key={i.id} value={i.id}>{i.name}</option>)}</select>
         </Field>
       )}
-      <Draft key={`${chosen.id} ${chosen.later} ${chosen.growth}`} view={view} investment={chosen} list={list} most={most} />
+      <Draft key={`${chosen.id} ${chosen.later} ${chosen.growth}`} view={view} investment={chosen} list={list} most={most} free={free} />
     </section>
   );
 }
 
-function Draft({ view, investment, list, most }: { view: Outlook; investment: Investment; list: Investment[]; most: number }) {
+function Draft({ view, investment, list, most, free }: { view: Outlook; investment: Investment; list: Investment[]; most: number; free: Free }) {
   const { data, apply } = useStore();
   const [later, setLater] = useState(investment.later);
   const [growth, setGrowth] = useState(asPercent(investment.growth));
@@ -152,11 +191,13 @@ function Draft({ view, investment, list, most }: { view: Outlook; investment: In
   };
   return (
     <>
-      {most > 0 && (
-        <label className="field">
-          <span>{rand(later)} a month into {investment.name}, on top of what goes in now</span>
+      {free && most > 0 && (
+        <Field
+          label={`Extra after the debts: ${rand(later)} a month into ${investment.name}`}
+          hint={`From ${fullDate(free.month)} every debt is gone and ${rand(free.amount)} a month comes free. Slide how much of that you want to put away on top.`}
+        >
           <input type="range" min={0} max={most} step={250} value={later} aria-valuetext={rand(later)} onChange={(e) => setLater(Number(e.target.value))} />
-        </label>
+        </Field>
       )}
       <Field label={`Growth of ${investment.name} a year, in %`} bad={share === null ? PERCENT : null} hint="Your own guess. Nobody can promise it, so a low one is safer.">
         <input inputMode="decimal" value={growth} placeholder="0" onChange={(e) => setGrowth(e.target.value)} />

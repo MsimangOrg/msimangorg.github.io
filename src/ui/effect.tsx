@@ -43,7 +43,7 @@ function rowsFor(before: State, after: State, month: string | null, once: boolea
     rows.push({ label, from: from ?? '\u2013', to: to ?? '\u2013', bad });
   };
   const planned = (test: (l: Line) => boolean) => ({ data }: State) =>
-    rand(data.lines.filter((l) => !l.archived && test(l)).reduce((sum, l) => sum + plannedFor(l, month!, data.monthLines), 0));
+    rand(data.lines.filter(test).reduce((sum, l) => sum + plannedFor(l, month!, data.monthLines), 0));
 
   if (month === before.view.month) {
     add('Left for food, transport and daily costs', ({ view }) => rand(view.status.daily.safe));
@@ -53,7 +53,7 @@ function rowsFor(before: State, after: State, month: string | null, once: boolea
     if (once) add('Food, transport and daily costs', planned(isDaily));
   }
   if (once) {
-    add('Wants that month', planned((l) => l.grp === 'wants'));
+    add('Miscellaneous that month', planned((l) => l.grp === 'wants'));
     add('Saved that month', planned((l) => l.grp === 'saving'), { always: true });
   }
 

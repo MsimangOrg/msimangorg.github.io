@@ -1,13 +1,13 @@
-import { nextMonth } from './dates.ts';
+import { addMonths, nextMonth } from './dates.ts';
 import { r2 } from './money.ts';
-import type { Outlook } from './outlook.ts';
+import { freeFrom, type Outlook } from './outlook.ts';
 import { plannedFor } from './plan.ts';
 import type { Data, Investment, InvestmentValue, Line, Txn } from './types.ts';
 
 /* Savings and investments: what is in them, and what they come to. Only arithmetic, never advice. */
 
-/** The budget lines that put money in it. */
-export const linesInto = (data: Pick<Data, 'lines'>, id: string): Line[] => data.lines.filter((l) => l.investment_id === id && !l.archived);
+/** The budget lines that put money in it, also the ones that did so before they were taken out of the budget. */
+export const linesInto = (data: Pick<Data, 'lines'>, id: string): Line[] => data.lines.filter((l) => l.investment_id === id);
 
 const newer = (a: InvestmentValue, b: InvestmentValue) => (a.on_date === b.on_date ? a.created_at > b.created_at : a.on_date > b.on_date);
 const after = (t: Txn, v: InvestmentValue) => t.on_date > v.on_date || (t.on_date === v.on_date && t.created_at > v.created_at);
@@ -23,8 +23,7 @@ export interface Worth {
 /** What it is worth now: the last value someone read off its app, and the payments into it since. */
 export function worthOf(data: Pick<Data, 'lines' | 'txns' | 'investmentValues'>, id: string): Worth {
   const from = data.investmentValues.filter((v) => v.investment_id === id).reduce<InvestmentValue | null>((best, v) => (best && newer(best, v) ? best : v), null);
-  // The money of a line that is no longer in the budget is still in there.
-  const lines = new Set(data.lines.filter((l) => l.investment_id === id).map((l) => l.id));
+  const lines = new Set(linesInto(data, id).map((l) => l.id));
   const since = r2(-data.txns.filter((t) => t.line_id && lines.has(t.line_id) && (!from || after(t, from))).reduce((sum, t) => sum + t.amount, 0));
   return { amount: r2(Math.max(0, (from?.amount ?? 0) + since)), from, since };
 }
@@ -34,6 +33,23 @@ export function goesIn(data: Data, view: Outlook, investment: Investment, month:
   const end = view.unknown.length ? null : view.plan?.allClosed;
   const now = linesInto(data, investment.id).reduce((sum, l) => sum + plannedFor(l, month, data.monthLines), 0);
   return r2(now + (end && month > end ? investment.later : 0));
+}
+
+export interface Step {
+  /** The payday from which on it is this amount. */
+  from: string;
+  amount: number;
+}
+
+/** What goes into all of them from this pay month on, and when that changes, up to the payday on which nothing is owed any more. */
+export function stepsIn(data: Data, view: Outlook, list: Investment[]): Step[] {
+  const last = freeFrom(data, view)?.month ?? addMonths(view.month, 12);
+  const steps: Step[] = [];
+  for (let from = view.month; from <= last; from = nextMonth(from)) {
+    const amount = r2(list.reduce((sum, i) => sum + goesIn(data, view, i, from), 0));
+    if (steps[steps.length - 1]?.amount !== amount) steps.push({ from, amount });
+  }
+  return steps;
 }
 
 export interface Value {

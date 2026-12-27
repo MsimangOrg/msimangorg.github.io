@@ -234,7 +234,7 @@ function ShotItem({ draft: d, account, tried, pattern, forget, setForget, change
       {d.on && (
         <>
           <input aria-label={`Name of the payment of ${randCents(d.amount)}`} placeholder="Name, for example the shop" value={d.what} maxLength={120} autoCorrect="off" onChange={(e) => change({ what: e.target.value })} />
-          <LineSelect value={d.line_id} account={account} moneyIn={d.amount > 0} label={`Category of ${name}`} onChange={place} />
+          <LineSelect value={d.line_id} on={d.on_date} account={account} moneyIn={d.amount > 0} label={`Category of ${name}`} onChange={place} />
           {pattern && (
             <label className="check small">
               <input
