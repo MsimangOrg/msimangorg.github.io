@@ -1,0 +1,10 @@
+node_modules/
+dist/
+.claude/
+.DS_Store
+
+# Bank files never belong here.
+*.pdf
+*.csv
+*.xls
+*.xlsx

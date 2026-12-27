@@ -1,0 +1,477 @@
+import { useMemo, useState, type ReactNode } from 'react';
+import { moment, newId } from '../data/changes.ts';
+import { itWasMe, toAskAbout } from '../data/known.ts';
+import { leftOpen, onceCosts, settleOpen, type OnceCost } from '../data/once.ts';
+import { useStore } from '../data/store.tsx';
+import { daysBetween, fullDate, longDate, shortDate } from '../lib/dates.ts';
+import { daysAgo, dueDate, lineName, listOf, oldWords, plural } from '../lib/labels.ts';
+import { rand, randCents } from '../lib/money.ts';
+import { accountsOf, balanceNow, isDaily, notJoined, statementsDue, type LineStatus } from '../lib/month.ts';
+import { limitStep, loansDone, moneyMoves, outlook, type Move, type Outlook } from '../lib/outlook.ts';
+import { deviceName } from '../lib/safety.ts';
+import type { Data, Debt, Device, FamilyCode, Txn } from '../lib/types.ts';
+import { BalanceSheet } from '../ui/balance.tsx';
+import { DebtSheet, EntrySheet, PaymentSheet } from '../ui/forms.tsx';
+import { Icon, Meter, Sheet, type IconName } from '../ui/kit.tsx';
+import { useLock } from '../ui/Lock.tsx';
+import { useSave } from '../ui/saving.tsx';
+import { Updates } from '../ui/Updates.tsx';
+import { PasswordSheet, whenUsed } from './Security.tsx';
+import { FamilyCodeSheet, codeUntil, madeBy } from './Settings.tsx';
+
+type Open =
+  | { is: 'balance'; account: string }
+  | { is: 'payments'; start: Partial<Txn> }
+  | { is: 'entry'; start: Partial<Txn>; title: string }
+  | { is: 'debt'; debt: Debt }
+  | { is: 'move'; move: Move }
+  | { is: 'left-open'; cost: OnceCost }
+  | { is: 'stranger'; device: Device }
+  | { is: 'family-code'; code: FamilyCode }
+  | { is: 'password' };
+
+export function Now() {
+  const { data, today, hidden, setHidden } = useStore();
+  const view = useMemo(() => outlook(data, today), [data, today]);
+  const [open, setOpen] = useState<Open | null>(null);
+  const { status } = view;
+  const { daily } = status;
+
+  return (
+    <>
+      <header className="band">
+        <div className="band-in">
+          <div className="band-top">
+            <h1>{data.household.name}</h1>
+            <span className="tools">
+              <button className="round" aria-pressed={hidden} aria-label="Hide the amounts" onClick={() => setHidden(!hidden)}><Icon name={hidden ? 'eye-off' : 'eye'} /></button>
+              <a className="round" href="#/settings" aria-label="Settings"><Icon name="gear" /></a>
+            </span>
+          </div>
+          <p className="hero-label">Left for food, transport and daily costs</p>
+          <strong className="hero">{rand(daily.safe)}</strong>
+          <p className="hero-more">
+            About <b>{rand(daily.perDay)} a day</b> until {longDate(status.end)}.
+            {status.behind > 100 && ` ${rand(Math.min(status.behind, daily.left))} is held back because the month is behind plan.`}
+          </p>
+          <div className="accounts">
+            {accountsOf(data).map((account) => {
+              const now = balanceNow(data, account);
+              return (
+                <button key={account} className="account" onClick={() => setOpen({ is: 'balance', account })}>
+                  <span>{account}{now && `, ${daysAgo(now.from.on_date, today)}`}</span>
+                  <strong className="num">{now ? rand(now.amount) : 'Add balance'}</strong>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </header>
+
+      <main className="page two">
+        <div>
+          <ToDo view={view} onOpen={setOpen} />
+          <section className="section">
+            <header><h2>Spending this month</h2></header>
+            <Updates onUpdate={(account) => setOpen({ is: 'balance', account })} />
+            <Meters lines={status.lines.filter((s) => isDaily(s.line))} />
+          </section>
+          <MonthEnd view={view} onOpen={setOpen} />
+        </div>
+        <div>
+          <Bills view={view} onOpen={setOpen} />
+          <section className="section">
+            <header><h2>Giving and wants</h2></header>
+            <Meters lines={status.lines.filter((s) => s.line.track === 'spend' && (s.line.grp === 'giving' || s.line.grp === 'wants' || s.line.grp === 'saving' || s.line.grp === 'home'))} />
+          </section>
+        </div>
+      </main>
+
+      {open?.is === 'balance' && <BalanceSheet account={open.account} onClose={() => setOpen(null)} />}
+      {open?.is === 'payments' && <PaymentSheet start={open.start} onClose={() => setOpen(null)} />}
+      {open?.is === 'entry' && <EntrySheet start={open.start} title={open.title} onClose={() => setOpen(null)} />}
+      {open?.is === 'debt' && <DebtSheet debt={open.debt} onClose={() => setOpen(null)} hint={open.debt.kind === 'loan' ? 'Open the loan in the bank’s app, or ask the bank for the settlement amount.' : undefined} />}
+      {open?.is === 'move' && <MoveSheet move={open.move} onClose={() => setOpen(null)} />}
+      {open?.is === 'left-open' && <LeftOpenSheet view={view} cost={open.cost} onClose={() => setOpen(null)} />}
+      {open?.is === 'stranger' && <StrangerSheet device={open.device} onNotMe={() => setOpen({ is: 'password' })} onClose={() => setOpen(null)} />}
+      {open?.is === 'family-code' && <FamilyCodeSheet code={open.code} onClose={() => setOpen(null)} />}
+      {open?.is === 'password' && <PasswordSheet why="That device is signed out. Someone knows your password, so choose a new one now." onClose={() => setOpen(null)} />}
+    </>
+  );
+}
+
+/* ---------- things to do ---------- */
+
+interface Todo {
+  key: string;
+  icon: IconName;
+  title: string;
+  more: string;
+  warn?: boolean;
+  href?: string;
+  open?: Open;
+}
+
+function todosFor(data: Data, view: Outlook, today: string): Todo[] {
+  const { status } = view;
+  const todos: Todo[] = [];
+  for (const debt of view.unknown) {
+    todos.push({ key: debt.id, icon: 'loans', warn: true, title: `Fill in what is owed on the ${debt.name}`, more: 'The payoff dates leave it out until then.', open: { is: 'debt', debt } });
+  }
+  for (const { account, on, salary } of view.old) {
+    todos.push({
+      key: `old-${account}`,
+      icon: 'balance',
+      title: `Check the ${account} balance`,
+      more: !on ? 'The app needs it to know what is left.' : `The last one here is from ${longDate(on)}, ${salary ? 'before the salary came in' : 'too old to plan with'}.`,
+      open: { is: 'balance', account },
+    });
+  }
+  // What to move and which limit to ask for are only right with balances that are.
+  for (const move of view.old.length ? [] : moneyMoves(data, view)) {
+    todos.push({
+      key: `move-${move.why}`,
+      icon: 'move',
+      warn: move.why === 'short',
+      title: `Move ${rand(move.amount)} from ${move.from} to ${move.to}`,
+      more: move.why === 'short'
+        ? `${move.to} runs short before ${shortDate(status.end)}. You can also pay for food with the ${move.from} card.`
+        : `${move.from} does not need it this month, and it brings the overdraft down.`,
+      open: { is: 'move', move },
+    });
+  }
+  const limit = view.old.length ? null : limitStep(data, view);
+  if (limit) {
+    todos.push({ key: 'limit', icon: 'loans', title: `Ask ${limit.debt.account} to lower the overdraft to ${rand(limit.next)}`, more: `It is ${rand(limit.now)} now. Tap here once the bank has done it.`, open: { is: 'debt', debt: limit.debt } });
+  }
+  const due = statementsDue(data, today);
+  if (due) {
+    const one = due.accounts.length === 1;
+    todos.push({
+      key: 'statements',
+      icon: 'file',
+      title: `Bring in the ${listOf(due.accounts)} ${one ? 'statement' : 'statements'}`,
+      more: `Up to ${longDate(due.upto)}. ${one ? 'It confirms what you typed and shows' : 'They confirm what you typed and show'} what is missing.`,
+      href: '#/add',
+    });
+  }
+  for (const cost of onceCosts(data)) {
+    const left = leftOpen(data, view, cost);
+    if (left) todos.push({ key: cost.line.id, icon: 'once', title: `Is ${cost.line.name} paid?`, more: `${rand(left)} was planned before ${longDate(view.month)}, but no payment is here.`, open: { is: 'left-open', cost } });
+  }
+  if (status.unsorted.length) {
+    todos.push({ key: 'unsorted', icon: 'spending', title: `Say what ${plural(status.unsorted.length, 'payment')} ${status.unsorted.length === 1 ? 'was' : 'were'} for`, more: `Then ${status.unsorted.length === 1 ? 'it counts' : 'they count'} in the right place.`, href: '#/spending?show=unsorted' });
+  }
+  for (const account of accountsOf(data)) {
+    const gap = status.gaps[account] ?? 0;
+    if (Math.abs(gap) >= 50) {
+      todos.push({
+        key: `gap-${account}`,
+        icon: 'info',
+        title: gap > 0 ? `${rand(gap)} left ${account} without a record` : `${rand(-gap)} came into ${account} without a record`,
+        more: gap > 0 ? 'Type in the payments that are missing.' : 'Type in what it was.',
+        open: { is: 'payments', start: gap > 0 ? { account } : { account, amount: -gap } },
+      });
+    }
+  }
+  if (status.owedBack >= 50) {
+    todos.push({ key: 'owed', icon: 'info', title: `${rand(status.owedBack)} still has to come back to you`, more: 'Money you laid out for others.', href: '#/spending?show=passthrough' });
+  }
+  return todos;
+}
+
+/** The safety of the budget itself comes before anything in it. */
+function safetyTodos(data: Data, me: string, today: string, lock: ReturnType<typeof useLock>): Todo[] {
+  const todos: Todo[] = toAskAbout(data.safety, me).map((device) => ({
+    key: device.id,
+    icon: 'warn',
+    warn: true,
+    title: device.stopped ? 'Someone typed your password. Was it you?' : 'New sign-in with your name. Was it you?',
+    more: `${deviceName(device.device)}, ${whenUsed(device, today)}`,
+    open: { is: 'stranger', device },
+  }));
+  const { familyCode } = data.safety;
+  // While someone still has to join, an open code is just what that person is going to use.
+  if (familyCode && !notJoined(data).length) {
+    todos.push({
+      key: 'family-code',
+      icon: 'key',
+      warn: familyCode.by !== me,
+      title: familyCode.by === me ? 'Your family code still works' : `${madeBy(familyCode, data)} made a family code`,
+      more: `Until ${codeUntil(familyCode)} it can give one of you a new password.`,
+      open: { is: 'family-code', code: familyCode },
+    });
+  }
+  const code = !data.safety.codes.includes(me);
+  const locks = lock.can && !lock.settings.key && !lock.settings.not;
+  if (code || locks) {
+    todos.push({
+      key: 'safe',
+      icon: 'lock',
+      title: 'Finish making this safe',
+      more: code && locks ? 'Turn on a sign-in code, and a lock on this device.' : code ? 'Turn on a sign-in code, so your password alone is not enough.' : 'Turn on the lock on this device.',
+      href: '#/security',
+    });
+  }
+  return todos;
+}
+
+function ToDo({ view, onOpen }: { view: Outlook; onOpen: (o: Open) => void }) {
+  const { data, me, today } = useStore();
+  const todos = [...safetyTodos(data, me.user_id, today, useLock()), ...todosFor(data, view, today)];
+  if (!todos.length) return null;
+  return (
+    <section className="section">
+      <header><h2>To do</h2></header>
+      <ul className="rows">
+        {todos.map((t) => {
+          const inside: ReactNode = (
+            <>
+              <Icon name={t.icon} className={t.warn ? 'lead-icon warn' : 'lead-icon'} />
+              <span className="grow"><span className="name">{t.title}</span><span className="sub">{t.more}</span></span>
+              <Icon name="next" size={20} />
+            </>
+          );
+          return <li key={t.key}>{t.href ? <a className="row" href={t.href}>{inside}</a> : <button className="row" onClick={() => onOpen(t.open!)}>{inside}</button>}</li>;
+        })}
+      </ul>
+    </section>
+  );
+}
+
+function StrangerSheet({ device, onNotMe, onClose }: { device: Device; onNotMe: () => void; onClose: () => void }) {
+  const { today, backend, reload, say } = useStore();
+  const [busy, setBusy] = useState(false);
+  const signOut = async () => {
+    setBusy(true);
+    try {
+      await backend.signOutDevices(device.id);
+      reload();
+      onNotMe();
+    } catch {
+      say('That did not work. Check your connection and try again.', true);
+    }
+    setBusy(false);
+  };
+  return (
+    <Sheet title="Was this you?" onClose={onClose}>
+      <p>
+        <b>{deviceName(device.device)}</b>, {whenUsed(device, today)}.{' '}
+        {device.stopped ? 'Your password was right, but nobody typed your sign-in code. So that device did not get in.' : 'It signed in with your name and password, and it can see the budget.'}
+      </p>
+      <p className="soft" style={{ marginTop: 10 }}>If it was not you, that device is signed out at once, and then you choose a new password.</p>
+      <div className="actions">
+        <button className="button danger" disabled={busy} onClick={() => void signOut()}>It was not me</button>
+        <button className="button" disabled={busy} onClick={() => { itWasMe(device); onClose(); }}>It was me</button>
+      </div>
+    </Sheet>
+  );
+}
+
+function MoveSheet({ move, onClose }: { move: Move; onClose: () => void }) {
+  const { data, me, today, apply } = useStore();
+  const line = data.lines.find((l) => l.slot === 'transfer' && !l.archived);
+  const [busy, setBusy] = useState(false);
+  const half = (account: string, amount: number): Txn => ({
+    id: newId(), account, on_date: today, amount, what: `${move.from} to ${move.to}`, line_id: line?.id ?? null, source: 'typed', confirmed: false, ext_key: null, created_by: me.user_id, created_at: moment(),
+  });
+  return (
+    <Sheet title={`Move ${rand(move.amount)}`} onClose={onClose}>
+      <p>Send {rand(move.amount)} from {move.from} to {move.to} in the bank’s app. Tap the button when it is done, and both balances here change with it.</p>
+      <div className="actions">
+        <button
+          className="button"
+          disabled={busy}
+          onClick={async () => {
+            setBusy(true);
+            const worked = await apply({ do: 'add-txns', rows: [half(move.from, -move.amount), half(move.to, move.amount)] }, 'Both balances updated.');
+            setBusy(false);
+            if (worked) onClose();
+          }}
+        >
+          I moved it
+        </button>
+      </div>
+    </Sheet>
+  );
+}
+
+/** A once-off cost that was planned last month and that nobody has paid, as far as the app knows. */
+function LeftOpenSheet({ view, cost, onClose }: { view: Outlook; cost: OnceCost; onClose: () => void }) {
+  const { data } = useStore();
+  const { busy, save } = useSave(onClose);
+  return (
+    <Sheet title={cost.line.name} onClose={onClose}>
+      <p>{rand(leftOpen(data, view, cost))} was planned for this before {longDate(view.month)}, but no payment is here.</p>
+      <p className="soft">If it is paid, type in that payment and choose this as its category. Then this question goes away.</p>
+      <div className="actions">
+        <button className="button quiet" disabled={busy} onClick={() => void save(settleOpen(data, view, cost, false), 'Taken out of the budget.')}>Not needed any more</button>
+        <button className="button" disabled={busy} onClick={() => void save(settleOpen(data, view, cost, true), 'Moved to this month.')}>Still to be paid</button>
+      </div>
+    </Sheet>
+  );
+}
+
+/* ---------- spending against the budget ---------- */
+
+function Meters({ lines }: { lines: LineStatus[] }) {
+  const { data } = useStore();
+  const shown = lines.filter((s) => s.planned > 0 || s.used > 0);
+  if (!shown.length) return <p className="soft">Nothing planned here this month.</p>;
+  return (
+    <ul className="rows meters">
+      {shown.map(({ line, planned, used }) => {
+        const left = planned - used;
+        const name = lineName(line, data);
+        return (
+          <li key={line.id}>
+            <a className="row" href={`#/spending?show=${line.id}`}>
+              <span className="grow">
+                <span className="name">{name}</span>
+                <Meter used={used} planned={planned} label={`${name}: ${rand(used)} of ${rand(planned)} used`} />
+                <span className="sub">{rand(used)} of {rand(planned)} used</span>
+              </span>
+              <span className="amount num">
+                {left < -0.5 ? <span className="bad">{rand(-left)}<span className="sub bad">over</span></span> : <>{rand(left)}<span className="sub">left</span></>}
+              </span>
+            </a>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+/* ---------- bills ---------- */
+
+function Bills({ view, onOpen }: { view: Outlook; onOpen: (o: Open) => void }) {
+  const { data, today } = useStore();
+  const { month } = view;
+  const order = (s: LineStatus) => dueDate(s.line, month) ?? '9';
+  const bills = view.status.lines
+    .filter((s) => s.line.track === 'bill' && s.line.grp !== 'income' && s.planned > 0)
+    .sort((a, b) => order(a).localeCompare(order(b)));
+  const open = bills.filter((s) => !s.done);
+  const done = bills.filter((s) => s.done);
+  const toPay = open.reduce((sum, s) => sum + s.left, 0);
+  return (
+    <section className="section">
+      <header>
+        <h2>Still to pay</h2>
+        {open.length > 0 && <span className="num soft">{rand(toPay)}</span>}
+      </header>
+      {open.length === 0 && <p className="state good"><Icon name="check" size={20} />Everything for this month is paid.</p>}
+      <ul className="rows">
+        {open.map((s) => {
+          const due = dueDate(s.line, month);
+          // Debit orders can take a day or two to go through.
+          const late = due !== null && daysBetween(due, today) >= 2;
+          const name = lineName(s.line, data);
+          return (
+            <li key={s.line.id} className="row">
+              <button
+                className="tick"
+                aria-label={`Mark ${name} as paid`}
+                onClick={() => onOpen({ is: 'entry', title: `Paid: ${name}`, start: { line_id: s.line.id, amount: -s.left, account: s.line.account, on_date: late ? due : today, what: s.line.name } })}
+              >
+                <i />
+              </button>
+              <span className="grow">
+                <span className="name">{name}</span>
+                <span className="sub">
+                  {s.line.account}{due && (late ? `, was due ${shortDate(due)}. Paid already?` : `, due ${shortDate(due)}`)}{s.used > 0 && `, ${rand(s.used)} paid so far`}
+                </span>
+              </span>
+              <span className="amount num">{randCents(s.left)}</span>
+            </li>
+          );
+        })}
+      </ul>
+      {done.length > 0 && (
+        <details>
+          <summary>{done.length} paid</summary>
+          <ul className="rows">
+            {done.map((s) => (
+              <li key={s.line.id}>
+                <a className="row" href={`#/spending?show=${s.line.id}`}>
+                  <span className="good"><Icon name="check" size={22} /></span>
+                  <span className="grow name">{lineName(s.line, data)}</span>
+                  <span className="amount num">{randCents(s.used)}</span>
+                </a>
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+    </section>
+  );
+}
+
+/* ---------- where the month is heading ---------- */
+
+const overdrawn = (n: number) => (n >= 0.5 ? `${rand(n)} overdrawn` : `${rand(-n)} in credit`);
+
+function MonthEnd({ view, onOpen }: { view: Outlook; onOpen: (o: Open) => void }) {
+  const { data } = useStore();
+  const { status, plan, input } = view;
+  if (status.landing === null || status.position === null) {
+    return (
+      <section className="section">
+        <header><h2>Where this month is heading</h2></header>
+        <p className="soft">Add both bank balances and the app works out where you will be on {longDate(status.end)}.</p>
+      </section>
+    );
+  }
+  const noSalary = status.lines.filter((s) => s.line.slot === 'salary').every((s) => s.planned === 0);
+  const better = -status.behind;
+  const done = plan && input ? loansDone(plan, input) : null;
+  const saving = data.lines.find((l) => l.slot === 'goalsave' && !l.archived);
+  const giving = data.lines.find((l) => l.slot === 'family' && !l.archived);
+  return (
+    <section className="section">
+      <header><h2>On {longDate(status.end)}</h2></header>
+      <p className="lead">Both accounts together should be {overdrawn(status.landing)}.</p>
+      <p className="soft">
+        Today that is {overdrawn(-status.position)}.
+        {noSalary && ' No salary comes in before then, because the last ones were paid early.'}
+      </p>
+      {view.old.length > 0 ? (
+        <p className="state warn" style={{ marginTop: 10 }}><Icon name="warn" size={20} /><span>Worked out with {oldWords(view.old)}, so this may be off.</span></p>
+      ) : Math.abs(status.behind) < 100 ? (
+        <p className="state good" style={{ marginTop: 10 }}><Icon name="check" size={20} />Right on plan</p>
+      ) : status.behind > 0 ? (
+        <p className="state warn" style={{ marginTop: 10 }}><Icon name="warn" size={20} />{rand(status.behind)} worse than planned</p>
+      ) : (
+        <div className="notice">
+          <Icon name="check" />
+          <div className="grow">
+            <b>{rand(better)} better than planned.</b> Leave it, and it brings the overdraft down by itself. Or put it to use:
+            <div className="actions" style={{ marginTop: 0 }}>
+              {saving && <button className="button quiet" onClick={() => onOpen({ is: 'entry', title: 'Save the extra', start: { line_id: saving.id, amount: -Math.floor(better), account: saving.account, what: 'Extra saving' } })}>Save it</button>}
+              {giving && <button className="button quiet" onClick={() => onOpen({ is: 'entry', title: 'Give the extra', start: { line_id: giving.id, amount: -Math.floor(better), account: giving.account, what: '' } })}>Give it</button>}
+            </div>
+          </div>
+        </div>
+      )}
+      <ul className="rows" style={{ marginTop: 10 }}>
+        {status.ends.map((e) => (
+          <li key={e.account} className="row">
+            <span className="grow name">{e.account} on {shortDate(status.end)}</span>
+            <span className="amount num">{rand(e.amount)}</span>
+          </li>
+        ))}
+        {plan && (
+          <li>
+            <a className="row" href="#/loans">
+              <span className="grow">
+                <span className="name">{done && !view.unknown.length ? 'All loans gone' : 'Overdraft closed'}</span>
+                <span className="sub">See the plan, month by month</span>
+              </span>
+              <span className="amount">{(view.unknown.length ? plan.overdraftClosed : done) ? fullDate((view.unknown.length ? plan.overdraftClosed : done)!) : 'Not yet in sight'}</span>
+            </a>
+          </li>
+        )}
+      </ul>
+    </section>
+  );
+}
