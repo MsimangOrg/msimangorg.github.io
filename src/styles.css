@@ -128,7 +128,7 @@ body { padding: 0 env(safe-area-inset-right) 0 env(safe-area-inset-left); }
 
 .accounts.three { grid-template-columns: repeat(3, auto); }
 .accounts.three .account + .account { padding-left: 14px; }
-.accounts.three strong { font-size: 1.25rem; }
+.accounts.three strong { margin-top: auto; font-size: 1.25rem; }
 
 .tabs {
   position: fixed;
@@ -170,7 +170,7 @@ label.row { cursor: pointer; }
 /* Only with a real pointer: after a tap it would stay. */
 @media (hover: hover) {
   :is(button, a, label).row:hover .name { color: var(--brand); }
-  .tick:hover i { border-color: var(--brand); }
+  .row:hover .tick i { border-color: var(--brand); }
   .button:hover { filter: brightness(1.08); }
   .way:hover { border-color: var(--brand); }
 }
@@ -189,6 +189,9 @@ label.row { cursor: pointer; }
 .tick { flex: none; display: grid; place-items: center; width: 44px; height: 44px; margin: -6px -4px -6px -9px; border: 0; background: none; border-radius: 50%; }
 .tick i { display: grid; place-items: center; width: 26px; height: 26px; border: 2px solid var(--line-strong); border-radius: 50%; color: transparent; }
 .tick.on i { background: var(--good); border-color: var(--good); color: var(--card); }
+/* A bill that is paid stays where it was, greyed out. */
+.row.paid, .row.paid .name, .row.paid .amount { color: var(--ink-3); font-weight: 400; }
+.row.paid .tick.on i { background: var(--ink-3); border-color: var(--ink-3); }
 
 .notice { display: flex; gap: 12px; align-items: flex-start; width: 100%; margin-top: 18px; padding: 14px; border: 0; border-radius: 12px; background: var(--brand-soft); text-align: left; }
 .notice .icon { margin-top: 1px; color: var(--brand); }
@@ -197,6 +200,8 @@ label.row { cursor: pointer; }
 .notice .grow { flex: 1; min-width: 0; }
 .notice b { font-weight: 650; }
 .notice .button { margin-top: 12px; }
+.notice .actions { margin-top: 0; }
+.notice.first { margin: 0 0 16px; }
 .state { display: flex; align-items: center; gap: 7px; font-weight: 600; }
 .row.past .name { color: var(--ink-3); text-decoration: line-through; }
 .facts { margin-top: 10px; }

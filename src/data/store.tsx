@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { addMonths, payMonthOf, today as todayNow } from '../lib/dates.ts';
 import { hideAmounts } from '../lib/money.ts';
+import { withEarlySalaries } from '../lib/month.ts';
 import type { Data, Member } from '../lib/types.ts';
 import type { Backend } from './backend.ts';
 import { applyChange, type Change } from './changes.ts';
@@ -137,19 +138,21 @@ export function StoreProvider({ backend, children }: { backend: Backend; childre
     [backend, say, start],
   );
 
+  /** What every screen reads. What is saved stays as the database has it, in `data`. */
+  const seen = useMemo(() => data && withEarlySalaries(data), [data]);
   const me = data?.members.find((m) => m.user_id === backend.me);
   const store = useMemo<Store | null>(
     () =>
-      data && me
+      seen && me
         ? {
-            data, me, today, since, goBackTo, apply, reload: start, say, backend, hidden,
+            data: seen, me, today, since, goBackTo, apply, reload: start, say, backend, hidden,
             setHidden: (yes) => {
               localStorage.setItem(HIDE, yes ? 'yes' : 'no');
               setHidden(yes);
             },
           }
         : null,
-    [data, me, today, since, goBackTo, apply, start, say, backend, hidden],
+    [seen, me, today, since, goBackTo, apply, start, say, backend, hidden],
   );
   // Everything below writes its amounts with the same few functions, so they are told here.
   hideAmounts(hidden);

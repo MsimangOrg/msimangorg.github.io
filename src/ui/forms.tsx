@@ -1,13 +1,13 @@
 import { useMemo, useState, type ReactNode } from 'react';
 import type { Figures } from '../data/balances.ts';
-import { blankLine, dropLine, newId, saveLine, type Change, type Span } from '../data/changes.ts';
+import { blankLine, dropLine, newId, normalFrom, saveLine, type Change, type Span } from '../data/changes.ts';
 import { stillComing, withPayments } from '../data/once.ts';
 import { useStore } from '../data/store.tsx';
 import { ruleFrom, ruleMatches } from '../import/sort.ts';
-import { OLDEST, fullDate, goodDate, monthName, monthRange } from '../lib/dates.ts';
+import { OLDEST, fullDate, goodDate, longDate, monthName, monthRange, nextMonth } from '../lib/dates.ts';
 import { GROUPS, lineName, plural } from '../lib/labels.ts';
 import { asTyped, parseMoney, r2, rand, randCents } from '../lib/money.ts';
-import { accountsOf, earlyStarts, linesOn, monthFor, usedMost } from '../lib/month.ts';
+import { accountsOf, currentMonth, earlyPay, earlyStarts, linesOn, monthFor, usedMost } from '../lib/month.ts';
 import { outlook } from '../lib/outlook.ts';
 import { overrideFor, plannedFor } from '../lib/plan.ts';
 import type { Debt, Group, Line, Track, Txn } from '../lib/types.ts';
@@ -213,11 +213,32 @@ export function EntrySheet({ entry, start = {}, title, onClose, onAgain }: {
 /** Lines the app counts on. They can change, but not go. */
 export const FIXED = new Set(['salary', 'interest', 'car', 'loan', 'passthrough', 'transfer']);
 
-/** One month only, or that month and all after it: "Only January", "From January on". */
-export function SpanChoice({ value, onChange, month }: { value: Span; onChange: (v: Span) => void; month: string }) {
+/** One month only, or that month and all after it: "Only January", "From January on". Under it, which days that month is and whether Now shows it. */
+export function SpanChoice({ value, onChange, month, early = false }: {
+  value: Span;
+  onChange: (v: Span) => void;
+  month: string;
+  /** A salary in this form came in for this month before the month began. */
+  early?: boolean;
+}) {
+  const { data, today } = useStore();
+  const now = useMemo(() => currentMonth(today, accountsOf(data), earlyStarts(data)), [data, today]);
   const name = monthName(month, month);
-  return <Choice label="Change it for" value={value} onChange={onChange} options={[{ value: 'every', label: `From ${name} on` }, { value: 'month', label: `Only ${name}` }]} />;
+  const next = nextMonth(month);
+  return (
+    <>
+      <Choice label="Change it for" value={value} onChange={onChange} options={[{ value: 'every', label: `From ${name} on` }, { value: 'month', label: `Only ${name}` }]} />
+      <p className="small soft" style={{ marginTop: 6 }}>
+        {name} runs from {monthRange(month)}.{month > now && ` It has not started, so Now stays as it is until ${longDate(month)}.`}
+        {early && value === 'every' && ` A salary that already came in for ${name} keeps its amount in ${name}. A new amount for it counts from ${monthName(next, next)} on.`}
+        {early && value === 'month' && ` What already came in for ${name} is counted. A higher amount here means that the rest still comes in.`}
+      </p>
+    </>
+  );
 }
+
+/** What the app says once a change to the budget is saved: which months it is for. */
+export const savedWords = (month: string, span: Span): string => `Budget changed ${span === 'month' ? `for ${monthName(month, month)}` : `from ${monthName(month, month)} on`}.`;
 
 /** The investment that a savings line puts its money in. */
 export function IntoSelect({ value, was = null, onChange }: { value: string | null; was?: string | null; onChange: (v: string | null) => void }) {
@@ -242,7 +263,7 @@ export function LineSheet({ line, month, group, investment = null, onClose }: {
   investment?: string | null;
   onClose: () => void;
 }) {
-  const { data, me } = useStore();
+  const { data, me, today } = useStore();
   const { busy, save } = useSave(onClose);
   const planned = line ? plannedFor(line, month, data.monthLines) : 0;
   /** What it costs in other months. An item that is in this month only has no such amount. */
@@ -250,10 +271,18 @@ export function LineSheet({ line, month, group, investment = null, onClose }: {
   // The same as long as the form is open, so trying again after a dropped signal adds nothing twice.
   const [id] = useState(newId);
   const [name, setName] = useState(line?.name ?? '');
-  const [amount, setAmount] = useState(line ? asTyped(planned) : '');
+  /** A salary that came in for this month before the month began. */
+  const cameEarly = !!line && earlyPay(data, month).some((p) => p.line.id === line.id);
+  const [span, setSpan] = useState<Span>(() => {
+    // Looking back at a month that is behind must not change this month.
+    if (month < currentMonth(today, accountsOf(data), earlyStarts(data))) return 'month';
+    // What such a salary has in this month is what came in. A new amount for it is meant for the salaries to come.
+    if (cameEarly) return 'every';
+    // An amount that is only for this month must not become the amount of every month by accident.
+    return line && overrideFor(line, month, data.monthLines) ? 'month' : 'every';
+  });
+  const [amount, setAmount] = useState(() => (line ? asTyped(span === 'month' ? planned : normal) : ''));
   const [grp, setGrp] = useState<Group>(line?.grp ?? group ?? 'home');
-  // An amount that is only for this month must not become the amount of every month by accident.
-  const [span, setSpan] = useState<Span>(line && overrideFor(line, month, data.monthLines) ? 'month' : 'every');
   const [account, setAccount] = useState(line?.account ?? me.account);
   const [track, setTrack] = useState<Track | null>(line?.track ?? null);
   const [due, setDue] = useState(line?.due_day ? String(line.due_day) : '');
@@ -282,7 +311,7 @@ export function LineSheet({ line, month, group, investment = null, onClose }: {
       <form
         onSubmit={submit(() => {
           setTried(true);
-          if (amountOk && dayOk && next.name) void save(changes, 'Budget changed.');
+          if (amountOk && dayOk && next.name) void save(changes, savedWords(month, span));
         })}
       >
         {!line && (
@@ -300,10 +329,9 @@ export function LineSheet({ line, month, group, investment = null, onClose }: {
         <Field label="Amount" bad={tried && !amountOk ? AMOUNT : null} hint={line?.last_actual ? `${rand(line.last_actual)} in the last month before this budget.` : undefined}>
           <MoneyInput value={amount} onChange={setAmount} first={!!line} />
         </Field>
-        <SpanChoice value={span} onChange={changeSpan} month={month} />
-        <p className="small soft" style={{ marginTop: 6 }}>{called} runs from {monthRange(month)}.</p>
+        <SpanChoice value={span} onChange={changeSpan} month={month} early={cameEarly} />
         {grp === 'saving' && <IntoSelect value={into} was={line?.investment_id} onChange={setInto} />}
-        {amountOk && (!line ? size > 0 : size !== planned || (span === 'every' && size !== normal)) && <Effect changes={changes} month={month} />}
+        {amountOk && (!line ? size > 0 : span === 'month' ? size !== planned : size !== normal || (!cameEarly && size !== planned)) && <Effect changes={changes} month={month} />}
         <details>
           <summary>{line ? 'Name, account and due day' : 'Account and due day'}</summary>
           {line && (
@@ -391,7 +419,8 @@ export function DebtSheet({ debt, onClose, hint }: { debt?: Debt; onClose: () =>
     if (!line) {
       saved.push({ do: 'save-line', line: { ...blankLine(data, lineId, 'loans', account), slot: 'loan', name: next.name, amount: paySize!, due_day: 25, debt_id: next.id } });
     } else if (line.amount !== paySize) {
-      saved.push({ do: 'save-line', line: { ...line, amount: paySize! } });
+      // From this pay month on. The months behind keep the instalment they had.
+      saved.push(...normalFrom(data, { ...line, amount: paySize! }, currentMonth(today, accountsOf(data), earlyStarts(data))));
     }
     return saved;
   };

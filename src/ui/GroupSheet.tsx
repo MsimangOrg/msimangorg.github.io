@@ -4,11 +4,11 @@ import { useStore } from '../data/store.tsx';
 import { monthName, shortDate } from '../lib/dates.ts';
 import { GROUPS, dueDate, lineName, shareWords } from '../lib/labels.ts';
 import { asTyped, parseMoney, rand } from '../lib/money.ts';
-import { accountsOf } from '../lib/month.ts';
+import { accountsOf, currentMonth, earlyPay, earlyStarts, withEarlySalaries } from '../lib/month.ts';
 import { OVERDRAFT_INTEREST, inBudget, monthTotals, overrideFor, plannedFor, shareOf } from '../lib/plan.ts';
 import type { Data, Group, Line } from '../lib/types.ts';
 import { Effect } from './effect.tsx';
-import { FIXED, IntoSelect, SpanChoice } from './forms.tsx';
+import { FIXED, IntoSelect, SpanChoice, savedWords } from './forms.tsx';
 import { AddItem, ItemRow, Together, useItems, type Typed } from './items.tsx';
 import { Choice, Sheet } from './kit.tsx';
 import { AMOUNT, submit, useSave } from './saving.tsx';
@@ -18,7 +18,7 @@ const totalOf = (data: Data, group: Group, month: string) => linesOf(data, group
 
 /** One part of the budget with all its items in one form: what they cost, what they are called, new ones and ones that go. */
 export function GroupSheet({ group, month, onClose }: { group: Group; month: string; onClose: () => void }) {
-  const { data } = useStore();
+  const { data, today } = useStore();
   const { busy, save } = useSave(onClose);
   const { typed, fresh, open, setOpen, change, add, takeAway } = useItems<Typed & { into?: string | null }>(group);
   const here = linesOf(data, group, month);
@@ -26,8 +26,13 @@ export function GroupSheet({ group, month, onClose }: { group: Group; month: str
     const own = overrideFor(line, month, data.monthLines);
     return own && (line.archived || own.amount !== line.amount) ? own.amount : null;
   };
-  // Where this month has its own amounts, a change is probably meant for this month too.
-  const [span, setSpan] = useState<Span>(here.some((l) => ownAmount(l) !== null) ? 'month' : 'every');
+  /** The salaries that came in for this month before the month began. */
+  const cameEarly = group === 'income' ? earlyPay(data, month).map((p) => p.line.id) : [];
+  // Where this month has its own amounts, a change is probably meant for this month too. So is one in a month that is behind.
+  // Not for a salary that came in early: what it has in this month is what came in, and a new amount is meant for later.
+  const [span, setSpan] = useState<Span>(() => (
+    here.some((l) => ownAmount(l) !== null && !cameEarly.includes(l.id)) || month < currentMonth(today, accountsOf(data), earlyStarts(data)) ? 'month' : 'every'
+  ));
   const [tried, setTried] = useState(false);
   const name = monthName(month, month);
 
@@ -51,7 +56,7 @@ export function GroupSheet({ group, month, onClose }: { group: Group; month: str
     return { line, next, isNew, text, name: t.name ?? line.name, gone: t.gone ?? false, changes, bad: empty || t.gone ? null : !next.name ? 'Give it a name.' : sizeOk ? null : AMOUNT };
   });
   const changes = items.flatMap((i) => i.changes);
-  const after = changes.reduce(applyChange, data);
+  const after = withEarlySalaries(changes.reduce(applyChange, data));
   const [was, total] = [totalOf(data, group, month), totalOf(after, group, month)];
   const share = group === 'income' ? null : shareOf(total, monthTotals(after.lines, month, after.monthLines));
 
@@ -60,13 +65,13 @@ export function GroupSheet({ group, month, onClose }: { group: Group; month: str
     const wrong = items.find((i) => i.bad);
     if (wrong) return setOpen(wrong.line.id);
     if (!changes.length) return onClose();
-    void save(changes, 'Budget changed.');
+    void save(changes, savedWords(month, span));
   };
 
   return (
     <Sheet title={GROUPS.find((g) => g.id === group)!.name} onClose={onClose}>
       <form onSubmit={submit(onSave)}>
-        <SpanChoice value={span} onChange={setSpan} month={month} />
+        <SpanChoice value={span} onChange={setSpan} month={month} early={cameEarly.length > 0} />
         <ul className="rows edit">
           {items.map(({ line, next, isNew, text, name: called, gone, bad }) => {
             const own = ownAmount(line);
