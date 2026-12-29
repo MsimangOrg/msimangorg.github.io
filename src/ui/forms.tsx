@@ -231,6 +231,7 @@ export function SpanChoice({ value, onChange, month, early = false }: {
       <p className="small soft" style={{ marginTop: 6 }}>
         {name} runs from {monthRange(month)}.{month > now && ` It has not started, so Now stays as it is until ${longDate(month)}.`}
         {early && value === 'every' && ` A salary that already came in for ${name} keeps its amount in ${name}. A new amount for it counts from ${monthName(next, next)} on.`}
+        {early && value === 'month' && ` What already came in for ${name} is counted. A higher amount here means that the rest still comes in.`}
       </p>
     </>
   );
@@ -270,11 +271,18 @@ export function LineSheet({ line, month, group, investment = null, onClose }: {
   // The same as long as the form is open, so trying again after a dropped signal adds nothing twice.
   const [id] = useState(newId);
   const [name, setName] = useState(line?.name ?? '');
-  const [amount, setAmount] = useState(line ? asTyped(planned) : '');
+  /** A salary that came in for this month before the month began. */
+  const cameEarly = !!line && earlyPay(data, month).some((p) => p.line.id === line.id);
+  const [span, setSpan] = useState<Span>(() => {
+    // Looking back at a month that is behind must not change this month.
+    if (month < currentMonth(today, accountsOf(data), earlyStarts(data))) return 'month';
+    // What such a salary has in this month is what came in. A new amount for it is meant for the salaries to come.
+    if (cameEarly) return 'every';
+    // An amount that is only for this month must not become the amount of every month by accident.
+    return line && overrideFor(line, month, data.monthLines) ? 'month' : 'every';
+  });
+  const [amount, setAmount] = useState(() => (line ? asTyped(span === 'month' ? planned : normal) : ''));
   const [grp, setGrp] = useState<Group>(line?.grp ?? group ?? 'home');
-  // An amount that is only for this month must not become the amount of every month by accident. Nor must looking
-  // back at a month that is behind change this month.
-  const [span, setSpan] = useState<Span>(() => ((line && overrideFor(line, month, data.monthLines)) || month < currentMonth(today, accountsOf(data), earlyStarts(data)) ? 'month' : 'every'));
   const [account, setAccount] = useState(line?.account ?? me.account);
   const [track, setTrack] = useState<Track | null>(line?.track ?? null);
   const [due, setDue] = useState(line?.due_day ? String(line.due_day) : '');
@@ -321,9 +329,9 @@ export function LineSheet({ line, month, group, investment = null, onClose }: {
         <Field label="Amount" bad={tried && !amountOk ? AMOUNT : null} hint={line?.last_actual ? `${rand(line.last_actual)} in the last month before this budget.` : undefined}>
           <MoneyInput value={amount} onChange={setAmount} first={!!line} />
         </Field>
-        <SpanChoice value={span} onChange={changeSpan} month={month} early={!!line && earlyPay(data, month).some((p) => p.line.id === line.id)} />
+        <SpanChoice value={span} onChange={changeSpan} month={month} early={cameEarly} />
         {grp === 'saving' && <IntoSelect value={into} was={line?.investment_id} onChange={setInto} />}
-        {amountOk && (!line ? size > 0 : size !== planned || (span === 'every' && size !== normal)) && <Effect changes={changes} month={month} />}
+        {amountOk && (!line ? size > 0 : span === 'month' ? size !== planned : size !== normal || (!cameEarly && size !== planned)) && <Effect changes={changes} month={month} />}
         <details>
           <summary>{line ? 'Name, account and due day' : 'Account and due day'}</summary>
           {line && (

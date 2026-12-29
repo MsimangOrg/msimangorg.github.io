@@ -26,11 +26,18 @@ export function Budget({ show }: { show: string | null }) {
   const [month, setMonth] = useState(show && isPayMonth(show) && show >= first && show <= last ? show : view.month);
   /** The month that someone chose to change before it has opened. Another month asks again. */
   const [ahead, setAhead] = useState<string | null>(null);
-  const closed = !isOpen(view, month, today) && ahead !== month;
-  // The first month is added up from the day its salaries came in. Months later those payments are not here any more.
+  // The first month is added up from the day its salaries came in. Months later those payments are only read when someone looks.
+  const waits = month === first && neededFor(month) < since;
+  const [failed, setFailed] = useState(false);
+  const fetchOlder = () => {
+    setFailed(false);
+    void goBackTo(neededFor(first)).then((worked) => setFailed(!worked));
+  };
   useEffect(() => {
-    if (month === first && neededFor(month) < since) void goBackTo(neededFor(month));
-  }, [month, first, since, goBackTo]);
+    if (waits) fetchOlder();
+  }, [waits]);
+  // Until they are here, nothing in that month can be changed: a form would not know what came in already.
+  const closed = waits || (!isOpen(view, month, today) && ahead !== month);
   const [open, setOpen] = useState<Line | null>(null);
   const [edit, setEdit] = useState<Group | null>(null);
   const [once, setOnce] = useState<OnceCost | 'new' | null>(null);
@@ -59,7 +66,13 @@ export function Budget({ show }: { show: string | null }) {
         <div className="band-in">
           <div className="band-top"><h1>Budget</h1></div>
           <MonthPicker month={month} now={view.month} onChange={setMonth} first={first} last={last} tag={(m) => (m < view.month ? '' : isOpen(view, m, today) ? 'Next month' : 'Not open yet')} />
-          {early && early.usedBefore !== null && early.left !== null ? (
+          {waits ? (
+            // Nobody can say what came in before those payments are here.
+            <div className="accounts three">
+              <div className="account"><span>Money in</span><strong className="num">…</strong></div>
+              <div className="account"><span>Planned</span><strong className="num">{rand(totals.out)}</strong></div>
+            </div>
+          ) : early && early.usedBefore !== null && early.left !== null ? (
             // From the day the salaries came in, so the three add up.
             <div className="accounts three">
               <div className="account"><span>Money in</span><strong className="num">{rand(early.cameIn + early.toCome)}</strong></div>
@@ -78,7 +91,13 @@ export function Budget({ show }: { show: string | null }) {
       <main className="page">
         <section className="section">
           <MonthNotice view={view} month={month} ahead={ahead === month} onGo={setMonth} onAhead={() => setAhead(month)} />
-          {early ? (
+          {waits ? (
+            <p role="status">
+              {failed
+                ? <>The payments from before {monthName(month, month)} could not be read, so this month cannot be added up or changed for now. Check your connection. <button className="link" onClick={fetchOlder}>Try again</button></>
+                : `Getting the payments from before ${monthName(month, month)}…`}
+            </p>
+          ) : early ? (
             <CameEarly early={early} month={month} />
           ) : totals.income === 0 ? (
             <p>No salary lands in this month, because the last ones were paid early. The {rand(totals.out)} of this month comes out of what is in the accounts and the overdraft.</p>
@@ -89,7 +108,7 @@ export function Budget({ show }: { show: string | null }) {
           )}
           {!closed && <p className="small soft" style={{ marginTop: 10 }}>Tap Edit to change a part of the budget, or tap one item. Before you save, you see what it does to every goal.</p>}
         </section>
-        <div className="columns">
+        {!waits && <div className="columns">
           <OnceOff view={view} month={month} totals={totals} paid={paidWords('once')} closed={closed} onOpen={setOnce} onEdit={() => setEdit('once')} />
           {GROUPS.filter((g) => g.id !== 'passthrough' && g.id !== 'once').map((g) => {
             const lines = data.lines.filter((l) => l.grp === g.id && l.slot !== OVERDRAFT_INTEREST && inBudget(l, month, data.monthLines));
@@ -136,10 +155,12 @@ export function Budget({ show }: { show: string | null }) {
               </section>
             );
           })}
-        </div>
-        <p className="small soft" style={{ margin: '18px 0' }}>
-          “Was” is what you really spent in the pay month up to {longDate(addDays(data.household.plan_from, -1))}.
-        </p>
+        </div>}
+        {!waits && (
+          <p className="small soft" style={{ margin: '18px 0' }}>
+            “Was” is what you really spent in the pay month up to {longDate(addDays(data.household.plan_from, -1))}.
+          </p>
+        )}
       </main>
       {open && <LineSheet line={open} month={month} onClose={() => setOpen(null)} />}
       {edit === 'once' ? <OnceListSheet month={month} onClose={() => setEdit(null)} /> : edit && <GroupSheet group={edit} month={month} onClose={() => setEdit(null)} />}

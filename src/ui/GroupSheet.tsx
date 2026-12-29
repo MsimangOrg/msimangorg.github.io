@@ -26,8 +26,13 @@ export function GroupSheet({ group, month, onClose }: { group: Group; month: str
     const own = overrideFor(line, month, data.monthLines);
     return own && (line.archived || own.amount !== line.amount) ? own.amount : null;
   };
+  /** The salaries that came in for this month before the month began. */
+  const cameEarly = group === 'income' ? earlyPay(data, month).map((p) => p.line.id) : [];
   // Where this month has its own amounts, a change is probably meant for this month too. So is one in a month that is behind.
-  const [span, setSpan] = useState<Span>(() => (here.some((l) => ownAmount(l) !== null) || month < currentMonth(today, accountsOf(data), earlyStarts(data)) ? 'month' : 'every'));
+  // Not for a salary that came in early: what it has in this month is what came in, and a new amount is meant for later.
+  const [span, setSpan] = useState<Span>(() => (
+    here.some((l) => ownAmount(l) !== null && !cameEarly.includes(l.id)) || month < currentMonth(today, accountsOf(data), earlyStarts(data)) ? 'month' : 'every'
+  ));
   const [tried, setTried] = useState(false);
   const name = monthName(month, month);
 
@@ -66,7 +71,7 @@ export function GroupSheet({ group, month, onClose }: { group: Group; month: str
   return (
     <Sheet title={GROUPS.find((g) => g.id === group)!.name} onClose={onClose}>
       <form onSubmit={submit(onSave)}>
-        <SpanChoice value={span} onChange={setSpan} month={month} early={group === 'income' && earlyPay(data, month).length > 0} />
+        <SpanChoice value={span} onChange={setSpan} month={month} early={cameEarly.length > 0} />
         <ul className="rows edit">
           {items.map(({ line, next, isNew, text, name: called, gone, bad }) => {
             const own = ownAmount(line);

@@ -186,24 +186,33 @@ export const leftIn = (data: Pick<Data, 'lines' | 'txns' | 'household' | 'monthL
 /**
  * What went out of the accounts between the day a salary came in early and the first payday of the plan, less
  * anything else that came in: the part of those salaries that was used before the month began. The payments of
- * those days say it. Two bank balances would say the same only when nothing is missing between them, and what is
- * missing has its own place on Now. Null when an account has no bank balance from before that payday, because
- * then nothing says what the month started with.
+ * those days say it. So does a bank balance of those days that holds less, or more, than the payments explain:
+ * the month starts from that balance, so nothing else would ever show the difference. What is missing after the
+ * last balance before that payday has its own place on Now. Money that went to the other account was not used.
+ * Null when an account has no bank balance from before that payday, because then nothing says what the month
+ * started with.
  */
 function usedBefore(data: Pick<Data, 'balances' | 'txns' | 'lines' | 'household'>, pays: EarlyPay[]): number | null {
   const first = data.household.plan_from;
   const salaries = new Set(pays.map((p) => p.line.id));
+  const moves = new Set(data.lines.filter((l) => l.slot === 'transfer').map((l) => l.id));
   let used = 0;
   for (const account of new Set(pays.map((p) => p.account))) {
-    if (balanceAtStart(data, account, first) === null) return null;
+    const start = balanceNow(data, account, first);
+    if (!start) return null;
     // One stretch of days for an account, also when two salaries land in it.
     const from = pays.filter((p) => p.account === account).reduce((day, p) => (p.on < day ? p.on : day), first);
+    let moved = 0;
     for (const t of data.txns) {
       if (t.account !== account || t.on_date < from || t.on_date >= first) continue;
-      // The salary itself is what came in, not something that was used.
-      if (t.line_id && salaries.has(t.line_id) && t.amount > 0) continue;
+      moved += t.amount;
+      // The salary itself is what came in, not something that was used. Nor is money that went to the other account.
+      if (t.line_id && ((salaries.has(t.line_id) && t.amount > 0) || moves.has(t.line_id))) continue;
       used -= t.amount;
     }
+    // What the last bank balance of those days holds less than everything recorded explains.
+    const then = balanceNow(data, account, from);
+    if (then) used += then.amount + moved - start.amount;
   }
   return r2(used);
 }

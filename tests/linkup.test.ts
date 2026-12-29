@@ -335,7 +335,7 @@ describe('a first month whose salaries came in before it began', () => {
     }
   });
 
-  it('takes what was used before from the payments, whatever days the bank balances are from', () => {
+  it('takes what was used before from the payments, and from a bank balance of those days', () => {
     const base = earlyMonth(early(), DEC)!;
     expect([base.usedBefore, base.left]).toEqual([16500, 7500]);
     // A balance from long before the salaries and the next one after the month began, with money missing in between.
@@ -343,17 +343,59 @@ describe('a first month whose salaries came in before it began', () => {
     expect(earlyMonth(apart, DEC)).toMatchObject({ usedBefore: 16500, left: 7500 });
     // What is missing is not lost: Now says so.
     expect(monthStatus(apart, DEC, TODAY).gaps).toMatchObject({ FNB: 2000, Capitec: 500 });
-    // A balance in the middle of those days, with money missing after it.
-    const between = early({ balances: [balance('FNB', '2026-12-13', -21000), balance('Capitec', '2026-12-13', 1000), balance('FNB', '2026-12-19', -14500), balance('Capitec', '2026-12-22', 7000)] });
-    expect(earlyMonth(between, DEC)).toMatchObject({ usedBefore: 16500, left: 7500 });
+    // A balance in the middle of those days that holds R500 less than the payments explain, in each account. The
+    // month starts from it, so Now has nothing to say about that money: it was used before the month.
+    const less = [balance('FNB', '2026-12-13', -21000), balance('Capitec', '2026-12-13', 1000), balance('FNB', '2026-12-19', -14500), balance('Capitec', '2026-12-22', 7000)];
+    const between = early({ balances: less });
+    expect(earlyMonth(between, DEC)).toMatchObject({ usedBefore: 17500, left: 6500 });
+    expect(monthStatus(between, DEC, TODAY).gaps).toMatchObject({ FNB: 0, Capitec: 0 });
+    // Counted once: what is used before and what Now misses are together what is gone, wherever the balances are from.
+    const [later, laterStill] = [balance('FNB', '2026-12-27', -15000), balance('Capitec', '2026-12-27', 6800)];
+    const both = early({ balances: [...less, later, laterStill] });
+    expect(earlyMonth(both, DEC)).toMatchObject({ usedBefore: 17500, left: 6500 });
+    expect(monthStatus(both, DEC, TODAY).gaps).toMatchObject({ FNB: 500, Capitec: 200 });
+    // A balance of those days that holds more than the payments explain: something else came in.
+    const more = early({ balances: [balance('FNB', '2026-12-13', -21000), balance('Capitec', '2026-12-13', 1000), balance('FNB', '2026-12-19', -13700)] });
+    expect(earlyMonth(more, DEC)).toMatchObject({ usedBefore: 16200, left: 7800 });
+    // Typing in the payment that was missing changes nothing: the bank balance had said it already.
+    const typed = early({ balances: less });
+    typed.txns.push(txn('FNB', '2026-12-18', -500, 'food'), txn('Capitec', '2026-12-21', -500, 'food'));
+    expect(earlyMonth(typed, DEC)).toMatchObject({ usedBefore: 17500, left: 6500 });
     // Two salaries into one account: its days are counted once, from the first of them.
     const oneAccount = early();
     oneAccount.txns = oneAccount.txns.map((x) => (x.line_id === 'pay2' ? { ...x, account: 'FNB' } : x));
-    expect(earlyMonth(oneAccount, DEC)).toMatchObject({ cameIn: 30000, usedBefore: 13000 });
+    oneAccount.txns.push(txn('FNB', '2026-12-14', -250, 'food'));
+    expect(earlyMonth(oneAccount, DEC)).toMatchObject({ cameIn: 30000, usedBefore: 13250 });
+    // Nothing of the month itself counts: not what is paid after the payday, nor the next salary when that one lands early too.
+    const onwards = early();
+    onwards.txns.push(txn('Capitec', '2026-12-26', -700, 'food'), txn('FNB', '2027-01-15', 20000, 'pay1'));
+    expect(earlyMonth(onwards, DEC)).toMatchObject({ usedBefore: 16500, left: 7500 });
+    // With no bank balance from before the salaries, the payments of those days alone say it.
+    const late = early({ balances: [balance('FNB', '2026-12-16', -1000), balance('Capitec', '2026-12-16', 9000)] });
+    late.txns.push(txn('Capitec', '2026-12-26', -700, 'food'));
+    expect(earlyMonth(late, DEC)).toMatchObject({ usedBefore: 16500, left: 7500 });
     // Salary that was taken back in those days is money that went.
     const back = early();
     back.txns.push(txn('FNB', '2026-12-16', -300, 'pay1'));
     expect(earlyMonth(back, DEC)).toMatchObject({ cameIn: 30000, usedBefore: 16800 });
+  });
+
+  it('counts money moved between the two accounts as used by neither, whatever day it moved', () => {
+    const moved = (on: string, from: string, to: string, balances?: Data['balances']) => {
+      const data = early(balances ? { balances } : {});
+      data.lines.push(line({ id: 'move', grp: 'passthrough', slot: 'transfer', amount: 0, account: 'FNB', track: 'spend' }));
+      data.txns.push(txn(from, on, -5000, 'move'), txn(to, on, 5000, 'move'));
+      return earlyMonth(data, DEC)!;
+    };
+    // On the day the first salary came in, when the other account's days have not begun: only one half is in those days.
+    expect(moved('2026-12-14', 'Capitec', 'FNB')).toMatchObject({ usedBefore: 16500, left: 7500 });
+    expect(moved('2026-12-14', 'FNB', 'Capitec')).toMatchObject({ usedBefore: 16500, left: 7500 });
+    // And once both have.
+    expect(moved('2026-12-16', 'Capitec', 'FNB')).toMatchObject({ usedBefore: 16500, left: 7500 });
+    // A bank balance of those days knows of the move, and still shows the R500 that is missing in each account.
+    const after = [balance('FNB', '2026-12-13', -21000), balance('Capitec', '2026-12-13', 1000), balance('FNB', '2026-12-19', -9500), balance('Capitec', '2026-12-22', 2000)];
+    expect(moved('2026-12-16', 'Capitec', 'FNB', after)).toMatchObject({ usedBefore: 17500, left: 6500 });
+    expect(moved('2026-12-14', 'Capitec', 'FNB', after)).toMatchObject({ usedBefore: 17500, left: 6500 });
   });
 });
 
@@ -550,9 +592,20 @@ function firstMonth(seed: number): { data: Data; today: string } {
     if (next() < 0.4) data.monthLines.push({ line_id: l.id, month: DEC, amount: next() < 0.5 ? 0 : cents(6000) });
     if (next() < 0.4) data.txns.push(txn(l.account, addDays(DEC, Math.floor(next() * (daysBetween(DEC, today) + 1))), -cents(2000), l.id));
   }
-  // More bank balances on any day around it, none of which fits the payments exactly.
+  // Money moved from one account to the other, as the two halves that the app saves.
+  data.lines.push(line({ id: 'move', grp: 'passthrough', slot: 'transfer', amount: 0, account: 'FNB', track: 'spend' }));
+  while (next() < 0.4) {
+    const [on, amount, out] = [addDays(DEC, -1 - Math.floor(next() * 12)), cents(4000), next() < 0.5 ? 'FNB' : 'Capitec'];
+    data.txns.push(txn(out, on, -amount, 'move'), txn(out === 'FNB' ? 'Capitec' : 'FNB', on, amount, 'move'));
+  }
+  // More bank balances on any day around it, none of which fits the payments exactly. One a day at most.
   for (const account of ['FNB', 'Capitec']) {
-    while (next() < 0.5) data.balances.push(balance(account, addDays(DEC, Math.floor(next() * 24) - 12), cents(20000) - 12000));
+    const days = new Set<string>();
+    while (next() < 0.5) {
+      const on = addDays(DEC, Math.floor(next() * 24) - 12);
+      if (!days.has(on)) data.balances.push(balance(account, on, cents(20000) - 12000));
+      days.add(on);
+    }
   }
   return { data, today };
 }
@@ -586,8 +639,8 @@ describe('on any first month', () => {
     expect(read).toBeGreaterThan(60);
   });
 
-  it('the month adds up from the day the salaries came in, and what was used before is what the payments say', () => {
-    let months = 0;
+  it('the month adds up from the day the salaries came in, and what was used before is what the payments and the bank balances say', () => {
+    let [months, withBalance, withMove] = [0, 0, 0];
     for (const seed of SEEDS) {
       const { data } = firstMonth(seed);
       const seen = withEarlySalaries(data);
@@ -600,12 +653,33 @@ describe('on any first month', () => {
       near(month.toCome, totals.income - cameBefore(seen, DEC));
       near(month.planned, totals.out);
       near(month.left!, month.cameIn + month.toCome - month.usedBefore! - month.planned);
-      // Everything else that moved on those accounts from the day the salary came in until the day before the month.
-      const others = month.pays.reduce((sum, p) => sum + seen.txns.filter((x) => x.account === p.account && x.line_id !== p.line.id && x.on_date >= p.on && x.on_date < DEC).reduce((s, x) => s - x.amount, 0), 0);
-      near(month.usedBefore!, others);
+      // By hand, account by account. In these households a bank balance is from the morning of its day and a
+      // payment from noon, so a payment counts after a balance of the same day.
+      const came = new Set(month.pays.map((p) => p.line.id));
+      let byHand = 0;
+      for (const account of new Set(month.pays.map((p) => p.account))) {
+        const from = month.pays.filter((p) => p.account === account).map((p) => p.on).sort()[0];
+        const inDays = seen.txns.filter((x) => x.account === account && x.on_date >= from && x.on_date < DEC);
+        // Everything that went, less what came in, without those salaries and without moves between the accounts.
+        const spent = inDays.filter((x) => !(x.amount > 0 && came.has(x.line_id!)) && x.line_id !== 'move');
+        byHand -= spent.reduce((sum, x) => sum + x.amount, 0);
+        if (inDays.some((x) => x.line_id === 'move')) withMove++;
+        // What the last bank balance of those days holds less than the one before the salary and everything since explain.
+        const last = (before: string) => seen.balances.filter((b) => b.account === account && b.on_date < before).sort((a, b) => (a.on_date < b.on_date ? -1 : 1)).at(-1)!;
+        const [b1, b2] = [last(from), last(DEC)];
+        if (b1 !== b2) {
+          withBalance++;
+          const between = seen.txns.filter((x) => x.account === account && x.on_date >= b1.on_date && x.on_date < b2.on_date);
+          byHand += b1.amount + between.reduce((sum, x) => sum + x.amount, 0) - b2.amount;
+        }
+      }
+      near(month.usedBefore!, byHand);
       // What the plan gets is what still comes in, less what is planned.
       near(leftIn(seen, DEC), month.toCome - month.planned);
     }
     expect(months).toBeGreaterThan(100);
+    // Chance made enough of both to mean something.
+    expect(withBalance).toBeGreaterThan(40);
+    expect(withMove).toBeGreaterThan(20);
   });
 });
