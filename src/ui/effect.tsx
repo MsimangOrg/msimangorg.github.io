@@ -5,7 +5,7 @@ import { fullDate, longDate, monthName, parts, shortDate } from '../lib/dates.ts
 import { goalsOf, isDebtGoal, newlyLate, type Goal } from '../lib/goals.ts';
 import { listOf } from '../lib/labels.ts';
 import { mask, rand, unhidden } from '../lib/money.ts';
-import { isDaily, leftIn } from '../lib/month.ts';
+import { isDaily, leftIn, withEarlySalaries } from '../lib/month.ts';
 import { firstExtra, freeFrom, outlook, roomFor, type Outlook } from '../lib/outlook.ts';
 import { limitSteps, plannedFor } from '../lib/plan.ts';
 import type { Data, Line } from '../lib/types.ts';
@@ -18,7 +18,8 @@ export interface State {
   view: Outlook;
 }
 export function stateAfter(data: Data, changes: Change[], today: string): State {
-  const next = changes.reduce(applyChange, data);
+  // Read like everything that is saved, so that this is what the screens show afterwards.
+  const next = withEarlySalaries(changes.reduce(applyChange, data));
   return { data: next, view: outlook(next, today) };
 }
 

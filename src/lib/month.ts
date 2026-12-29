@@ -154,22 +154,22 @@ export function earlyPay(data: Pick<Data, 'lines' | 'txns' | 'household' | 'mont
 
 /**
  * Before this app could tell that a salary came in early, a first month kept such a salary at R0, so that it was
- * not expected a second time. Read through this, that month plans its salary like every other month, and
- * `earlyPay` sees that it is there already. Only where all of it came in: then nothing is expected that was
- * not expected before, and no figure on Now or in the plan moves. What is saved stays as it was, because a
- * phone that still has an older version of the app open reads the same budget.
+ * not expected a second time. Read through this, that month has an amount of its own for that salary: exactly
+ * what came in early, and `earlyPay` sees that it is there already. So nothing is expected that was not expected
+ * before, and no figure on Now or in the plan moves, whatever the normal amount is or becomes later. What is
+ * saved stays as it was, because a phone that still has an older version of the app open reads the same budget.
  */
 export function withEarlySalaries<T extends Pick<Data, 'lines' | 'txns' | 'household' | 'monthLines'>>(data: T): T {
   const paid = paidEarly(data);
   if (!paid.size) return data;
   const first = data.household.plan_from;
-  const normal = new Map(data.lines.filter((l) => !l.archived).map((l) => [l.id, l.amount]));
-  const monthLines = data.monthLines.filter((m) => {
-    const [pay, amount] = [paid.get(m.line_id), normal.get(m.line_id)];
-    const allOfIt = pay !== undefined && amount !== undefined && amount > 0 && pay.amount >= amount - 0.005;
-    return !(allOfIt && m.month === first && m.amount === 0 && !Object.keys(m.taken ?? {}).length);
+  const inBudgetNow = new Set(data.lines.filter((l) => !l.archived).map((l) => l.id));
+  const monthLines = data.monthLines.flatMap((m) => {
+    const pay = paid.get(m.line_id);
+    if (!pay || !inBudgetNow.has(m.line_id) || m.month !== first || m.amount !== 0 || Object.keys(m.taken ?? {}).length) return [m];
+    return [{ ...m, amount: pay.amount }];
   });
-  return monthLines.length === data.monthLines.length ? data : { ...data, monthLines };
+  return monthLines.some((m, i) => m !== data.monthLines[i]) ? { ...data, monthLines } : data;
 }
 
 /** How much of what a pay month plans to come in was there before it began. */
@@ -184,13 +184,28 @@ export const leftIn = (data: Pick<Data, 'lines' | 'txns' | 'household' | 'monthL
   r2(monthTotals(data.lines, month, data.monthLines).left - cameBefore(data, month));
 
 /**
- * What went out of an account between the day its salary came in early and the first payday of the plan, less
- * anything else that came in: the part of that salary that was used before the month began. Null when no bank
- * balance can tell.
+ * What went out of the accounts between the day a salary came in early and the first payday of the plan, less
+ * anything else that came in: the part of those salaries that was used before the month began. The payments of
+ * those days say it. Two bank balances would say the same only when nothing is missing between them, and what is
+ * missing has its own place on Now. Null when an account has no bank balance from before that payday, because
+ * then nothing says what the month started with.
  */
-export function usedBefore(data: Pick<Data, 'balances' | 'txns' | 'lines' | 'household'>, pay: EarlyPay): number | null {
-  const [then, start] = [balanceAtStart(data, pay.account, pay.on), balanceAtStart(data, pay.account, data.household.plan_from)];
-  return then === null || start === null ? null : r2(pay.amount - (start - then));
+function usedBefore(data: Pick<Data, 'balances' | 'txns' | 'lines' | 'household'>, pays: EarlyPay[]): number | null {
+  const first = data.household.plan_from;
+  const salaries = new Set(pays.map((p) => p.line.id));
+  let used = 0;
+  for (const account of new Set(pays.map((p) => p.account))) {
+    if (balanceAtStart(data, account, first) === null) return null;
+    // One stretch of days for an account, also when two salaries land in it.
+    const from = pays.filter((p) => p.account === account).reduce((day, p) => (p.on < day ? p.on : day), first);
+    for (const t of data.txns) {
+      if (t.account !== account || t.on_date < from || t.on_date >= first) continue;
+      // The salary itself is what came in, not something that was used.
+      if (t.line_id && salaries.has(t.line_id) && t.amount > 0) continue;
+      used -= t.amount;
+    }
+  }
+  return r2(used);
 }
 
 /** A pay month whose salaries came in before it began, added up from the day they came in. */
@@ -200,7 +215,7 @@ export interface EarlyMonth {
   days: string[];
   /** What really came in early. */
   cameIn: number;
-  /** What the budget still expects to come in once the month has begun. */
+  /** What the budget counts on besides: money in that is planned for the month and did not come in early. */
   toCome: number;
   /** What was used of it before the month began. Null when no bank balance can tell. */
   usedBefore: number | null;
@@ -216,8 +231,7 @@ export function earlyMonth(data: Pick<Data, 'lines' | 'txns' | 'household' | 'mo
   const totals = monthTotals(data.lines, month, data.monthLines);
   const cameIn = r2(pays.reduce((sum, p) => sum + p.amount, 0));
   const toCome = r2(totals.income - cameBefore(data, month));
-  const each = pays.map((p) => usedBefore(data, p));
-  const used = each.some((u) => u === null) ? null : r2(each.reduce<number>((sum, u) => sum + u!, 0));
+  const used = usedBefore(data, pays);
   return {
     pays,
     days: [...new Set(pays.map((p) => p.on))].sort(),

@@ -1,5 +1,6 @@
 import { nextMonth } from '../lib/dates.ts';
-import { normalAmount, overrideFor } from '../lib/plan.ts';
+import { earlyPay } from '../lib/month.ts';
+import { normalAmount, overrideFor, plannedFor } from '../lib/plan.ts';
 import type { Balance, Data, Debt, Group, Household, Investment, InvestmentValue, Line, MonthLine, Rule, Txn } from '../lib/types.ts';
 
 /** An amount for one pay month. Null takes the line back to its normal amount. */
@@ -81,10 +82,13 @@ export const loanNow = (debt: Debt, owed: number, today: string): Change => ({ d
  * so looking back still shows the budget as it was. A new line starts in that month.
  */
 export function everyMonthFrom(data: Data, line: Line, month: string): Change[] {
-  const rows = keptBefore(data, line, month);
+  // A salary that came in early for that month is there already: nothing more of it comes. So that month keeps
+  // the amount it has for it, like the months before it, and the new one counts from the next salary on.
+  const cameIn = !line.archived && earlyPay(data, month).some((p) => p.line.id === line.id);
+  const rows = keptBefore(data, line, cameIn ? nextMonth(month) : month);
   // Another month keeps its own amount, unless the whole line goes.
   for (const own of data.monthLines) {
-    if (own.line_id === line.id && (line.archived ? own.month >= month : own.month === month)) rows.push({ line_id: line.id, month: own.month, amount: null });
+    if (own.line_id === line.id && (line.archived ? own.month >= month : own.month === month && !cameIn)) rows.push({ line_id: line.id, month: own.month, amount: null });
   }
   return [{ do: 'save-line', line }, ...(rows.length ? [{ do: 'set-months' as const, rows }] : [])];
 }
@@ -120,6 +124,8 @@ export function saveLine(data: Data, line: Line, amount: number, month: string, 
   const known = data.lines.some((l) => l.id === line.id);
   // A new line for one month has no normal amount, so it is in no other month.
   const saved: Line = known ? line : { ...line, amount, archived: true };
+  // The amount that the month has already: nothing to write for the month, and nothing of it is lost.
+  if (known && amount === plannedFor(data.lines.find((l) => l.id === line.id)!, month, data.monthLines)) return [{ do: 'save-line', line: saved }];
   return [{ do: 'save-line', line: saved }, { do: 'set-months', rows: [{ line_id: line.id, month, amount: amount === normalAmount(saved) ? null : amount }] }];
 }
 

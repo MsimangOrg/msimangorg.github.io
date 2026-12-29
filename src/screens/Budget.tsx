@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { POTS, canChange, onceCosts, openFrom, potName, takenFrom, type OnceCost } from '../data/once.ts';
 import { useStore } from '../data/store.tsx';
 import { addDays, addMonths, daysWords, isPayMonth, longDate, monthName, monthSpan, shortDate } from '../lib/dates.ts';
@@ -19,14 +19,18 @@ import { OnceSheet } from '../ui/OnceSheet.tsx';
 
 /** `show` is a pay month for someone who has to look at that one. */
 export function Budget({ show }: { show: string | null }) {
-  const { data, today, since } = useStore();
+  const { data, today, since, goBackTo } = useStore();
   const view = useMemo(() => outlook(data, today), [data, today]);
   const [first, last] = [data.household.plan_from, addMonths(view.month, 24)];
   // It starts on the month that Now is about, so what changes here shows there.
   const [month, setMonth] = useState(show && isPayMonth(show) && show >= first && show <= last ? show : view.month);
-  /** Someone chose to change a month before it has opened. */
-  const [ahead, setAhead] = useState(false);
-  const closed = !isOpen(view, month, today) && !ahead;
+  /** The month that someone chose to change before it has opened. Another month asks again. */
+  const [ahead, setAhead] = useState<string | null>(null);
+  const closed = !isOpen(view, month, today) && ahead !== month;
+  // The first month is added up from the day its salaries came in. Months later those payments are not here any more.
+  useEffect(() => {
+    if (month === first && neededFor(month) < since) void goBackTo(neededFor(month));
+  }, [month, first, since, goBackTo]);
   const [open, setOpen] = useState<Line | null>(null);
   const [edit, setEdit] = useState<Group | null>(null);
   const [once, setOnce] = useState<OnceCost | 'new' | null>(null);
@@ -73,7 +77,7 @@ export function Budget({ show }: { show: string | null }) {
       </header>
       <main className="page">
         <section className="section">
-          <MonthNotice view={view} month={month} ahead={ahead} onGo={setMonth} onAhead={() => setAhead(true)} />
+          <MonthNotice view={view} month={month} ahead={ahead === month} onGo={setMonth} onAhead={() => setAhead(month)} />
           {early ? (
             <CameEarly early={early} month={month} />
           ) : totals.income === 0 ? (
@@ -171,7 +175,7 @@ function MonthNotice({ view, month, ahead, onGo, onAhead }: { view: Outlook; mon
       <div className="notice first">
         <Icon name="history" />
         <div className="grow">
-          <b>{name} is behind you.</b> What you change here only changes how you look back.
+          <b>{name} is behind you.</b> A change for only {name} changes how you look back. A change from {name} on also counts in every month after it, so in {now} too.
           <div className="actions">{back}</div>
         </div>
       </div>
@@ -227,7 +231,7 @@ function CameEarly({ early, month }: { early: EarlyMonth; month: string }) {
       <table className="sum">
         <tbody>
           <tr><th scope="row">Came in on {on}</th><td>{rand(cameIn)}</td></tr>
-          {toCome >= 0.5 && <tr><th scope="row">Still to come in</th><td>+{rand(toCome)}</td></tr>}
+          {toCome >= 0.5 && <tr><th scope="row">Also planned to come in</th><td>+{rand(toCome)}</td></tr>}
           <tr><th scope="row">Used before {start}</th><td>{rand(-usedBefore)}</td></tr>
           <tr><th scope="row">Planned from {start}</th><td>{rand(-planned)}</td></tr>
         </tbody>

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyChange, normalFrom, saveLine, type Change } from '../src/data/changes.ts';
+import { applyChange, dropLine, normalFrom, saveLine, type Change } from '../src/data/changes.ts';
 import { addDays, daysBetween, daysWords, isPayMonth } from '../src/lib/dates.ts';
 import { cameBefore, earlyMonth, earlyPay, earlyStarts, leftIn, monthStatus, withEarlySalaries } from '../src/lib/month.ts';
 import { billsOf, forDebts, isOpen, nextOpen, opensOn, outlook } from '../src/lib/outlook.ts';
@@ -192,7 +192,8 @@ describe('a first month whose salaries came in before it began', () => {
 
   it('reads a salary that an older version of the app kept at nothing as planned, and as come in', () => {
     const seen = withEarlySalaries(without);
-    expect(seen.monthLines).toEqual(early().monthLines);
+    // That month has what came in as an amount of its own, so that a new normal amount later leaves it alone.
+    expect(seen.monthLines).toEqual(dec([['pay1', 20000], ['pay2', 10000]]));
     expect({ ...seen, monthLines: without.monthLines }).toEqual(without);
     // What is saved is not touched: a phone with the older version open reads the same budget.
     expect(without.monthLines.filter((m) => m.amount === 0 && ['pay1', 'pay2'].includes(m.line_id))).toHaveLength(2);
@@ -214,10 +215,6 @@ describe('a first month whose salaries came in before it began', () => {
     // An amount of its own that is not nothing, and nothing in another month.
     same(early({ monthLines: dec([['pay1', 5000]]) }));
     same(early({ monthLines: [...early().monthLines, { line_id: 'pay1', month: JAN, amount: 0 }] }));
-    // Only a part of it came in: the budget said that no more comes, and it still says so.
-    const part = early({ monthLines: dec([['pay1', 0]]) });
-    part.txns = part.txns.map((x) => (x.line_id === 'pay1' ? { ...x, amount: 12000 } : x));
-    same(part);
     // A salary that was taken out of the budget.
     const gone = early({ monthLines: dec([['pay2', 0]]) });
     lineOf(gone, 'pay2').archived = true;
@@ -226,6 +223,137 @@ describe('a first month whose salaries came in before it began', () => {
     const one = early({ monthLines: dec([['pay1', 0], ['pay2', 0]]) });
     one.txns = one.txns.filter((x) => x.line_id !== 'pay2');
     expect(withEarlySalaries(one).monthLines.filter((m) => m.amount === 0).map((m) => m.line_id)).toEqual(['rent', 'carpay', 'loanpay', 'pay2']);
+  });
+
+  /** Now and the plan, without the lines of the salaries themselves. */
+  const money = (data: Data) => {
+    const { status, plan } = outlook(data, TODAY);
+    return { status: { ...status, lines: status.lines.filter((l) => l.line.slot !== 'salary') }, plan };
+  };
+  const ownIn = (data: Data, id: string, month = DEC) => data.monthLines.find((m) => m.line_id === id && m.month === month)?.amount;
+  const rowsOf = (changes: Change[]) => changes.flatMap((c) => (c.do === 'set-months' ? c.rows : []));
+  const inBoth = (data: Data, id: string) => [plannedFor(lineOf(data, id), DEC, data.monthLines), plannedFor(lineOf(data, id), JAN, data.monthLines)];
+  /** How the month adds up, without the lines themselves. */
+  const sums = (data: Data) => {
+    const { pays, ...rest } = earlyMonth(data, DEC)!;
+    return { ...rest, pays: pays.map(({ line: l, ...pay }) => ({ ...pay, id: l.id })) };
+  };
+
+  it('reads it as what came in, whatever the normal amount is', () => {
+    // Only a part of it came in early. The budget said that no more comes, and it still says so.
+    const part = early({ monthLines: dec([['pay1', 0], ['pay2', 0]]) });
+    part.txns = part.txns.map((x) => (x.line_id === 'pay1' ? { ...x, amount: 12000 } : x));
+    const seen = withEarlySalaries(part);
+    expect([ownIn(seen, 'pay1'), ownIn(seen, 'pay2')]).toEqual([12000, 10000]);
+    expect(earlyPay(seen, DEC).map((p) => [p.line.id, p.amount, p.counted])).toEqual([['pay1', 12000, 12000], ['pay2', 10000, 10000]]);
+    expect(monthStatus(seen, DEC, TODAY).sum!.toCome).toBe(0);
+    expect(money(seen)).toEqual(money(part));
+    expect(ownIn(part, 'pay1')).toBe(0);
+    // More than the normal amount came in.
+    const more = early({ monthLines: dec([['pay1', 0]]) });
+    more.txns = more.txns.map((x) => (x.line_id === 'pay1' ? { ...x, amount: 21500 } : x));
+    expect(ownIn(withEarlySalaries(more), 'pay1')).toBe(21500);
+    expect(money(withEarlySalaries(more))).toEqual(money(more));
+    // Reading it twice changes nothing more.
+    expect(withEarlySalaries(seen)).toBe(seen);
+  });
+
+  it('leaves that month alone when the salary gets a new normal amount from that month on', () => {
+    const now = withEarlySalaries(without);
+    const before = money(now);
+    // A raise, typed in while the budget shows the month whose salary is in the bank already.
+    const raise = saveLine(now, lineOf(now, 'pay1'), 23000, DEC, 'every');
+    expect(rowsOf(raise)).toEqual([]);
+    // What a form shows before saving, and what is there once it is saved.
+    const shown = withEarlySalaries(raise.reduce(applyChange, now));
+    const saved = raise.reduce(applyChange, without);
+    expect(ownIn(saved, 'pay1')).toBe(0);
+    for (const data of [shown, withEarlySalaries(saved)]) {
+      expect(inBoth(data, 'pay1')).toEqual([20000, 23000]);
+      expect(monthStatus(data, DEC, TODAY).sum!.toCome).toBe(0);
+      expect(money(data).status).toEqual(before.status);
+      expect(sums(data)).toEqual(sums(now));
+    }
+    expect(money(shown)).toEqual(money(withEarlySalaries(saved)));
+    // The same again, and again nothing of that month is touched.
+    const again = saveLine(shown, lineOf(shown, 'pay1'), 25000, DEC, 'every');
+    expect(rowsOf(again)).toEqual([]);
+    expect(inBoth(withEarlySalaries(again.reduce(applyChange, saved)), 'pay1')).toEqual([20000, 25000]);
+
+    // A month without an amount of its own for that salary gets one: the amount it had.
+    const plain = early();
+    const pinned = saveLine(plain, lineOf(plain, 'pay1'), 23000, DEC, 'every');
+    expect(rowsOf(pinned)).toEqual([{ line_id: 'pay1', month: DEC, amount: 20000 }]);
+    const later = pinned.reduce(applyChange, plain);
+    expect(inBoth(later, 'pay1')).toEqual([20000, 23000]);
+    expect(monthStatus(later, DEC, TODAY).sum!.toCome).toBe(0);
+    expect(money(later).status).toEqual(money(plain).status);
+
+    // An amount that someone typed for that month stays as well. "Only December" is what changes it.
+    const typed = early({ monthLines: dec([['pay1', 19000]]) });
+    expect(rowsOf(saveLine(typed, lineOf(typed, 'pay1'), 23000, DEC, 'every'))).toEqual([]);
+    expect(rowsOf(saveLine(typed, lineOf(typed, 'pay1'), 18000, DEC, 'month'))).toEqual([{ line_id: 'pay1', month: DEC, amount: 18000 }]);
+    // Anything that did not come in early gives up its own amount for the new one, as always.
+    expect(rowsOf(saveLine(typed, lineOf(typed, 'food'), 3500, DEC, 'every'))).toEqual([{ line_id: 'food', month: DEC, amount: null }]);
+    // And a salary that goes out of the budget takes its amounts with it.
+    expect(rowsOf(dropLine(typed, lineOf(typed, 'pay1'), DEC, 'every'))).toEqual([{ line_id: 'pay1', month: DEC, amount: null }]);
+  });
+
+  it('leaves that month alone when the new amount starts in the month after it', () => {
+    const now = withEarlySalaries(without);
+    const raise = saveLine(now, lineOf(now, 'pay1'), 23000, JAN, 'every');
+    expect(rowsOf(raise)).toEqual([]);
+    const saved = raise.reduce(applyChange, without);
+    expect(ownIn(saved, 'pay1')).toBe(0);
+    expect(inBoth(withEarlySalaries(saved), 'pay1')).toEqual([20000, 23000]);
+    expect(money(withEarlySalaries(saved)).status).toEqual(money(now).status);
+  });
+
+  it('writes nothing for a month whose amount is saved as it is', () => {
+    // The form of such a salary opens on "Only December" with what came in. Saving it like that must not touch what is saved.
+    const now = withEarlySalaries(without);
+    expect(saveLine(now, lineOf(now, 'pay1'), 20000, DEC, 'month')).toEqual([{ do: 'save-line', line: lineOf(now, 'pay1') }]);
+    const plain = early();
+    const [food, rent] = [lineOf(plain, 'food'), lineOf(plain, 'rent')];
+    expect(rowsOf(saveLine(plain, food, 3000, DEC, 'month'))).toEqual([]);
+    expect(rowsOf(saveLine(plain, food, food.amount, JAN, 'month'))).toEqual([]);
+    // Anything else is written as before: another amount, and back to the normal one.
+    expect(rowsOf(saveLine(plain, food, 2500, DEC, 'month'))).toEqual([{ line_id: 'food', month: DEC, amount: 2500 }]);
+    expect(rowsOf(saveLine(plain, rent, rent.amount, DEC, 'month'))).toEqual([{ line_id: 'rent', month: DEC, amount: null }]);
+    // Something new for one month has its amount in that month.
+    expect(rowsOf(saveLine(plain, line({ id: 'new', grp: 'home', slot: 'own-1', amount: 0, account: 'FNB' }), 400, DEC, 'month'))).toEqual([{ line_id: 'new', month: DEC, amount: 400 }]);
+  });
+
+  it('cannot keep such a salary at nothing any more, and a form shows that before saving', () => {
+    const now = withEarlySalaries(without);
+    const zero = saveLine(now, lineOf(now, 'pay1'), 0, DEC, 'month');
+    expect(rowsOf(zero)).toEqual([{ line_id: 'pay1', month: DEC, amount: 0 }]);
+    // Read the way every screen reads it, before saving and after it.
+    for (const data of [withEarlySalaries(zero.reduce(applyChange, now)), withEarlySalaries(zero.reduce(applyChange, without))]) {
+      expect(ownIn(data, 'pay1')).toBe(20000);
+      expect(money(data)).toEqual(money(now));
+    }
+  });
+
+  it('takes what was used before from the payments, whatever days the bank balances are from', () => {
+    const base = earlyMonth(early(), DEC)!;
+    expect([base.usedBefore, base.left]).toEqual([16500, 7500]);
+    // A balance from long before the salaries and the next one after the month began, with money missing in between.
+    const apart = early({ balances: [balance('FNB', '2026-11-30', -21000), balance('Capitec', '2026-11-30', 1000), balance('FNB', '2026-12-27', -16000), balance('Capitec', '2026-12-27', 7000)] });
+    expect(earlyMonth(apart, DEC)).toMatchObject({ usedBefore: 16500, left: 7500 });
+    // What is missing is not lost: Now says so.
+    expect(monthStatus(apart, DEC, TODAY).gaps).toMatchObject({ FNB: 2000, Capitec: 500 });
+    // A balance in the middle of those days, with money missing after it.
+    const between = early({ balances: [balance('FNB', '2026-12-13', -21000), balance('Capitec', '2026-12-13', 1000), balance('FNB', '2026-12-19', -14500), balance('Capitec', '2026-12-22', 7000)] });
+    expect(earlyMonth(between, DEC)).toMatchObject({ usedBefore: 16500, left: 7500 });
+    // Two salaries into one account: its days are counted once, from the first of them.
+    const oneAccount = early();
+    oneAccount.txns = oneAccount.txns.map((x) => (x.line_id === 'pay2' ? { ...x, account: 'FNB' } : x));
+    expect(earlyMonth(oneAccount, DEC)).toMatchObject({ cameIn: 30000, usedBefore: 13000 });
+    // Salary that was taken back in those days is money that went.
+    const back = early();
+    back.txns.push(txn('FNB', '2026-12-16', -300, 'pay1'));
+    expect(earlyMonth(back, DEC)).toMatchObject({ cameIn: 30000, usedBefore: 16800 });
   });
 });
 
@@ -422,6 +550,10 @@ function firstMonth(seed: number): { data: Data; today: string } {
     if (next() < 0.4) data.monthLines.push({ line_id: l.id, month: DEC, amount: next() < 0.5 ? 0 : cents(6000) });
     if (next() < 0.4) data.txns.push(txn(l.account, addDays(DEC, Math.floor(next() * (daysBetween(DEC, today) + 1))), -cents(2000), l.id));
   }
+  // More bank balances on any day around it, none of which fits the payments exactly.
+  for (const account of ['FNB', 'Capitec']) {
+    while (next() < 0.5) data.balances.push(balance(account, addDays(DEC, Math.floor(next() * 24) - 12), cents(20000) - 12000));
+  }
   return { data, today };
 }
 
@@ -434,16 +566,20 @@ describe('on any first month', () => {
     for (const seed of SEEDS) {
       const { data, today } = firstMonth(seed);
       const seen = withEarlySalaries(data);
-      read += data.monthLines.length - seen.monthLines.length;
+      const readThatWay = data.monthLines.filter((x) => !seen.monthLines.includes(x));
+      read += readThatWay.length;
+      expect(seen.monthLines).toHaveLength(data.monthLines.length);
       const [a, b] = [outlook(seen, today), outlook(data, today)];
       const rest = ({ lines, ...status }: typeof a.status) => ({ ...status, lines: lines.filter((l) => l.line.slot !== 'salary') });
       expect(rest(a.status)).toEqual(rest(b.status));
       expect(a.plan).toEqual(b.plan);
       near(leftIn(seen, DEC), leftIn(data, DEC));
-      // Whatever it read that way is planned in full, and all of it is there.
-      for (const m of data.monthLines.filter((x) => !seen.monthLines.includes(x))) {
+      // Whatever it read that way is planned at what came in early, and all of that is there.
+      for (const m of readThatWay) {
         const s = a.status.lines.find((l) => l.line.id === m.line_id)!;
-        expect([s.planned, s.left, s.done]).toEqual([s.line.amount, 0, true]);
+        const came = data.txns.filter((x) => x.line_id === m.line_id && x.on_date < DEC && x.amount > 0).reduce((sum, x) => sum + x.amount, 0);
+        near(s.planned, came);
+        expect([s.used, s.left, s.done]).toEqual([s.planned, 0, true]);
       }
     }
     // Chance made enough of them to mean something.
