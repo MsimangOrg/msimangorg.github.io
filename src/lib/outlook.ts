@@ -1,8 +1,9 @@
-import { addDays, nextMonth } from './dates.ts';
+import { addDays, daysBetween, nextMonth } from './dates.ts';
+import { dueDate } from './labels.ts';
 import { r2 } from './money.ts';
-import { accountsOf, currentMonth, earlyStarts, meanwhile, monthStatus, oldBalances, planInput, unknownLoans, type MonthStatus, type OldBalance } from './month.ts';
+import { accountsOf, currentMonth, earlyStarts, leftIn, meanwhile, monthStatus, oldBalances, planInput, txnsIn, unknownLoans, type LineStatus, type MonthStatus, type OldBalance } from './month.ts';
 import {
-  ASK_AFTER, OVERDRAFT_INTEREST, debtsOnTime, extraNeeded, largest, makePlan, monthTotals, plannedFor, roomOn, suggestedLimit, type Plan, type PlanInput, type PlanMonth,
+  ASK_AFTER, OVERDRAFT_INTEREST, debtsOnTime, extraNeeded, largest, makePlan, plannedFor, roomOn, suggestedLimit, type Plan, type PlanInput, type PlanMonth,
 } from './plan.ts';
 import type { Data, Debt, DebtKind } from './types.ts';
 
@@ -29,6 +30,47 @@ export function outlook(data: Data, today: string, extra = 0): Outlook {
   return { month, status, from, input, plan: input && makePlan(input), unknown: unknownLoans(data), old: oldBalances(data, today) };
 }
 
+/* ---------- when a pay month opens ---------- */
+
+/** So many days before its payday a pay month opens, so that it can be set up before the salaries land. */
+export const OPENS_BEFORE = 5;
+/** The first day on which a pay month is open. */
+export const opensOn = (month: string): string => addDays(month, -OPENS_BEFORE);
+/** The pay month after this one, from the day it opens. Null before that day. */
+export const nextOpen = (view: Pick<Outlook, 'from'>, today: string): string | null => (today >= opensOn(view.from) ? view.from : null);
+/** Whether a pay month is open: this one, the ones behind it, and the next one in the days before its payday. */
+export const isOpen = (view: Pick<Outlook, 'month' | 'from'>, month: string, today: string): boolean => month <= view.month || month === nextOpen(view, today);
+
+/* ---------- this month's bills ---------- */
+
+export interface Bill {
+  status: LineStatus;
+  /** The day it normally goes off. Null when nobody said. */
+  due: string | null;
+  /** It should have gone off two days ago or longer, and no payment is here. */
+  late: boolean;
+  /** The day of its last payment in this pay month. Null while there is none. */
+  paidOn: string | null;
+}
+
+/** What goes off once a month, in the order of the days it goes off: first what is still to pay, then what is paid. */
+export function billsOf(data: Data, { month, status }: Pick<Outlook, 'month' | 'status'>, today: string): { open: Bill[]; paid: Bill[]; toPay: number } {
+  const lastPaid = new Map<string, string>();
+  for (const t of txnsIn(data, month, earlyStarts(data))) {
+    if (t.line_id && t.amount < 0 && t.on_date > (lastPaid.get(t.line_id) ?? '')) lastPaid.set(t.line_id, t.on_date);
+  }
+  const bills = status.lines
+    .filter((s) => s.line.track === 'bill' && s.line.grp !== 'income' && s.planned > 0)
+    .map((s): Bill => {
+      const due = dueDate(s.line, month);
+      // Debit orders can take a day or two to go through.
+      return { status: s, due, late: !s.done && due !== null && daysBetween(due, today) >= 2, paidOn: lastPaid.get(s.line.id) ?? null };
+    })
+    .sort((a, b) => (a.due ?? '9').localeCompare(b.due ?? '9'));
+  const open = bills.filter((b) => !b.status.done);
+  return { open, paid: bills.filter((b) => b.status.done), toPay: r2(open.reduce((sum, b) => sum + b.status.left, 0)) };
+}
+
 /** When each kind of debt is gone. Null means not within four years. Undefined means there is none, or nobody has filled it in. */
 export type Dates = Record<DebtKind, string | null | undefined>;
 
@@ -50,9 +92,9 @@ export const stepIn = (view: Outlook, month: string): PlanMonth | null =>
   month === view.month ? view.status.step : (view.plan?.months.find((m) => m.month === month) ?? null);
 
 /** What the budget of a pay month leaves for the debts: the instalments, and everything on top of them. */
-export function forDebts(data: Pick<Data, 'lines' | 'monthLines'>, month: string): number {
+export function forDebts(data: Pick<Data, 'lines' | 'monthLines' | 'txns' | 'household'>, month: string): number {
   const instalments = data.lines.filter((l) => l.debt_id).reduce((sum, l) => sum + plannedFor(l, month, data.monthLines), 0);
-  return r2(monthTotals(data.lines, month, data.monthLines).left + instalments);
+  return r2(leftIn(data, month) + instalments);
 }
 
 /** The first payday after the last debt, and what is free every month from then on. Null while nobody can tell. */

@@ -1,12 +1,12 @@
 import { useMemo, useState, type ReactNode } from 'react';
 import { POTS, canChange, onceCosts, openFrom, potName, takenFrom, type OnceCost } from '../data/once.ts';
 import { useStore } from '../data/store.tsx';
-import { addDays, addMonths, longDate, monthSpan, shortDate } from '../lib/dates.ts';
+import { addDays, addMonths, daysWords, isPayMonth, longDate, monthName, monthSpan, shortDate } from '../lib/dates.ts';
 import { goalsOf } from '../lib/goals.ts';
 import { GROUPS, dueDate, lineName, shareWords } from '../lib/labels.ts';
 import { rand, randCents } from '../lib/money.ts';
-import { earlyStarts, neededFor, txnsIn, usedOn } from '../lib/month.ts';
-import { forDebts, freeFrom, outlook, roomFor, stepIn, type Outlook } from '../lib/outlook.ts';
+import { cameBefore, earlyMonth, earlyStarts, neededFor, txnsIn, usedOn, type EarlyMonth } from '../lib/month.ts';
+import { OPENS_BEFORE, forDebts, freeFrom, isOpen, nextOpen, opensOn, outlook, roomFor, stepIn, type Outlook } from '../lib/outlook.ts';
 import { OVERDRAFT_INTEREST, inBudget, monthTotals, overrideFor, plannedFor, shareOf, type MonthTotals } from '../lib/plan.ts';
 import type { Group, Line } from '../lib/types.ts';
 import { aboutRoom } from '../ui/effect.tsx';
@@ -17,24 +17,30 @@ import { MonthPicker } from '../ui/MonthPicker.tsx';
 import { OnceListSheet } from '../ui/OnceListSheet.tsx';
 import { OnceSheet } from '../ui/OnceSheet.tsx';
 
-/** `show` is "now" for someone who has to look at this month. */
+/** `show` is a pay month for someone who has to look at that one. */
 export function Budget({ show }: { show: string | null }) {
   const { data, today, since } = useStore();
   const view = useMemo(() => outlook(data, today), [data, today]);
-  // Most of the time people come here to look at a whole month, so start with the next full one if this one has no salary.
-  const noIncome = monthTotals(data.lines, view.month, data.monthLines).income === 0;
-  const [month, setMonth] = useState(noIncome && show !== 'now' ? view.from : view.month);
+  const [first, last] = [data.household.plan_from, addMonths(view.month, 24)];
+  // It starts on the month that Now is about, so what changes here shows there.
+  const [month, setMonth] = useState(show && isPayMonth(show) && show >= first && show <= last ? show : view.month);
+  /** Someone chose to change a month before it has opened. */
+  const [ahead, setAhead] = useState(false);
+  const closed = !isOpen(view, month, today) && !ahead;
   const [open, setOpen] = useState<Line | null>(null);
   const [edit, setEdit] = useState<Group | null>(null);
   const [once, setOnce] = useState<OnceCost | 'new' | null>(null);
   const totals = monthTotals(data.lines, month, data.monthLines);
+  /** The salaries of this month, when they came in before it began. */
+  const early = useMemo(() => earlyMonth(data, month), [data, month]);
   /** The once-off costs that this line gave up money for in this month. */
   const givenTo = (l: Line) => data.monthLines.filter((m) => m.month === month && m.taken?.[l.id]).flatMap((m) => data.lines.filter((c) => c.id === m.line_id && !c.archived).map((c) => `${rand(m.taken![l.id])} goes to ${c.name}`));
   /** What really went out in a month that has begun, or came in. Null when its payments are not here. */
   const paid = useMemo(() => {
     if (month > view.month || neededFor(month) < since) return null;
     const used = usedOn(txnsIn(data, month, earlyStarts(data)));
-    return (grp: Group) => data.lines.reduce((sum, l) => sum + (l.grp === grp ? used.get(l.id) ?? 0 : 0), 0);
+    const before = cameBefore(data, month);
+    return (grp: Group) => data.lines.reduce((sum, l) => sum + (l.grp === grp ? used.get(l.id) ?? 0 : 0), grp === 'income' ? before : 0);
   }, [data, month, view.month, since]);
   const paidWords = (grp: Group): string => {
     if (!paid) return '';
@@ -48,58 +54,70 @@ export function Budget({ show }: { show: string | null }) {
       <header className="band title-band">
         <div className="band-in">
           <div className="band-top"><h1>Budget</h1></div>
-          <MonthPicker month={month} now={view.month} onChange={setMonth} first={data.household.plan_from} last={addMonths(view.month, 24)} />
-          <div className="accounts three">
-            <div className="account"><span>Money in</span><strong className="num">{rand(totals.income)}</strong></div>
-            <div className="account"><span>Planned</span><strong className="num">{rand(totals.out)}</strong></div>
-            <div className="account"><span>{totals.left >= 0 ? 'Left over' : 'Short'}</span><strong className="num">{rand(Math.abs(totals.left))}</strong></div>
-          </div>
+          <MonthPicker month={month} now={view.month} onChange={setMonth} first={first} last={last} tag={(m) => (m < view.month ? '' : isOpen(view, m, today) ? 'Next month' : 'Not open yet')} />
+          {early && early.usedBefore !== null && early.left !== null ? (
+            // From the day the salaries came in, so the three add up.
+            <div className="accounts three">
+              <div className="account"><span>Money in</span><strong className="num">{rand(early.cameIn + early.toCome)}</strong></div>
+              <div className="account"><span>Used and planned</span><strong className="num">{rand(early.usedBefore + early.planned)}</strong></div>
+              <div className="account"><span>{early.left >= 0 ? 'Left over' : 'Short'}</span><strong className="num">{rand(Math.abs(early.left))}</strong></div>
+            </div>
+          ) : (
+            <div className="accounts three">
+              <div className="account"><span>Money in</span><strong className="num">{rand(totals.income)}</strong></div>
+              <div className="account"><span>Planned</span><strong className="num">{rand(totals.out)}</strong></div>
+              {!early && <div className="account"><span>{totals.left >= 0 ? 'Left over' : 'Short'}</span><strong className="num">{rand(Math.abs(totals.left))}</strong></div>}
+            </div>
+          )}
         </div>
       </header>
       <main className="page">
         <section className="section">
-          {totals.income === 0 ? (
+          <MonthNotice view={view} month={month} ahead={ahead} onGo={setMonth} onAhead={() => setAhead(true)} />
+          {early ? (
+            <CameEarly early={early} month={month} />
+          ) : totals.income === 0 ? (
             <p>No salary lands in this month, because the last ones were paid early. The {rand(totals.out)} of this month comes out of what is in the accounts and the overdraft.</p>
           ) : totals.left < 0 ? (
             <p>More goes out than comes in this month, so the overdraft grows by {rand(-totals.left)}.</p>
           ) : (
             <WhatIsLeft view={view} month={month} totals={totals} />
           )}
-          <p className="small soft" style={{ marginTop: 10 }}>Tap Edit to change a part of the budget, or tap one item. Before you save, you see what it does to every goal.</p>
+          {!closed && <p className="small soft" style={{ marginTop: 10 }}>Tap Edit to change a part of the budget, or tap one item. Before you save, you see what it does to every goal.</p>}
         </section>
         <div className="columns">
-          <OnceOff view={view} month={month} totals={totals} paid={paidWords('once')} onOpen={setOnce} onEdit={() => setEdit('once')} />
+          <OnceOff view={view} month={month} totals={totals} paid={paidWords('once')} closed={closed} onOpen={setOnce} onEdit={() => setEdit('once')} />
           {GROUPS.filter((g) => g.id !== 'passthrough' && g.id !== 'once').map((g) => {
             const lines = data.lines.filter((l) => l.grp === g.id && l.slot !== OVERDRAFT_INTEREST && inBudget(l, month, data.monthLines));
             const total = lines.reduce((sum, l) => sum + plannedFor(l, month, data.monthLines), 0);
             return (
               <section key={g.id} className="group">
                 <GroupHead name={g.name} total={total} totals={g.id === 'income' ? null : totals} paid={paidWords(g.id)}>
-                  <EditButton name={g.name} onClick={() => setEdit(g.id)} />
+                  {!closed && <EditButton name={g.name} onClick={() => setEdit(g.id)} />}
                 </GroupHead>
-                {!lines.length && <p className="soft" style={{ paddingBottom: 12 }}>Nothing here in this month. Tap Edit to add something.</p>}
+                {!lines.length && <p className="soft" style={{ paddingBottom: 12 }}>Nothing here in this month.{!closed && ' Tap Edit to add something.'}</p>}
                 <ul className="rows">
                   {lines.map((l) => {
                     const amount = plannedFor(l, month, data.monthLines);
                     const special = !l.archived && overrideFor(l, month, data.monthLines) !== undefined && amount !== l.amount;
                     const due = dueDate(l, month);
+                    const pay = early?.pays.find((p) => p.line.id === l.id);
                     const facts = [
                       l.account,
+                      pay ? `came in on ${longDate(pay.on)}` : '',
                       l.grp !== 'income' && due ? `due ${shortDate(due)}` : '',
                       special ? [`normally ${rand(l.amount)}`, ...(amount < l.amount ? givenTo(l) : [])].join(', ') : l.last_actual !== null && Math.abs(l.last_actual - l.amount) >= 25 ? `was ${rand(l.last_actual)}` : '',
                     ].filter(Boolean);
-                    return (
-                      <li key={l.id}>
-                        <button className="row" onClick={() => setOpen(l)}>
-                          <span className="grow">
-                            <span className="name">{lineName(l, data)}</span>
-                            <span className="sub">{facts.join(', ')}{l.note && `. ${l.note}`}</span>
-                          </span>
-                          <span className="amount num">{randCents(amount)}</span>
-                          <Icon name="next" size={20} />
-                        </button>
-                      </li>
+                    const inside = (
+                      <>
+                        <span className="grow">
+                          <span className="name">{lineName(l, data)}</span>
+                          <span className="sub">{facts.join(', ')}{l.note && `. ${l.note}`}</span>
+                        </span>
+                        <span className="amount num">{randCents(amount)}</span>
+                      </>
                     );
+                    return <li key={l.id}>{closed ? <div className="row">{inside}</div> : <button className="row" onClick={() => setOpen(l)}>{inside}<Icon name="next" size={20} /></button>}</li>;
                   })}
                   {g.id === 'loans' && interest > 0 && (
                     <li className="row">
@@ -122,6 +140,103 @@ export function Budget({ show }: { show: string | null }) {
       {open && <LineSheet line={open} month={month} onClose={() => setOpen(null)} />}
       {edit === 'once' ? <OnceListSheet month={month} onClose={() => setEdit(null)} /> : edit && <GroupSheet group={edit} month={month} onClose={() => setEdit(null)} />}
       {once && <OnceSheet cost={once === 'new' ? undefined : once} month={month} onClose={() => setOnce(null)} />}
+    </>
+  );
+}
+
+/**
+ * Which month this is, next to the one that Now is about. A later month opens by itself a few days before its payday.
+ * Until then it is only there to look at, unless someone says they want to change it already.
+ */
+function MonthNotice({ view, month, ahead, onGo, onAhead }: { view: Outlook; month: string; ahead: boolean; onGo: (month: string) => void; onAhead: () => void }) {
+  const { today } = useStore();
+  const [name, now] = [monthName(month, month), monthName(view.month, view.month)];
+  const back = <button className="button quiet" onClick={() => onGo(view.month)}>Back to {now}</button>;
+  const stays = `Now and Spending stay on ${now} until then.`;
+  if (month === view.month) {
+    const next = nextOpen(view, today);
+    if (!next) return null;
+    return (
+      <div className="notice first">
+        <Icon name="budget" />
+        <div className="grow">
+          <b>{monthName(next, next)} is open.</b> It starts on {longDate(next)}, so you can set it up now.
+          <div className="actions"><button className="button quiet" onClick={() => onGo(next)}>Go to {monthName(next, next)}</button></div>
+        </div>
+      </div>
+    );
+  }
+  if (month < view.month) {
+    return (
+      <div className="notice first">
+        <Icon name="history" />
+        <div className="grow">
+          <b>{name} is behind you.</b> What you change here only changes how you look back.
+          <div className="actions">{back}</div>
+        </div>
+      </div>
+    );
+  }
+  if (isOpen(view, month, today)) {
+    return (
+      <div className="notice first">
+        <Icon name="budget" />
+        <div className="grow">
+          <b>{name} is open, and starts on {longDate(month)}.</b> What you change here counts from that day. {stays}
+          <div className="actions">{back}</div>
+        </div>
+      </div>
+    );
+  }
+  if (ahead) {
+    return (
+      <div className="notice first">
+        <Icon name="info" />
+        <div className="grow">
+          <b>You are changing {name} ahead of time.</b> It starts on {longDate(month)}. {stays}
+          <div className="actions">{back}</div>
+        </div>
+      </div>
+    );
+  }
+  return (
+    <div className="notice first">
+      <Icon name="lock" />
+      <div className="grow">
+        <b>{name} is not open yet.</b> It opens by itself on {longDate(opensOn(month))}, {OPENS_BEFORE} days before it starts. Until then it is here to look at.
+        <div className="actions">{back}<button className="button quiet" onClick={onAhead}>Change it already</button></div>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * A month whose salaries came in before it began. Its budget only holds what is planned from its first day on,
+ * so what was used before that day stands next to it, and the month adds up.
+ */
+function CameEarly({ early, month }: { early: EarlyMonth; month: string }) {
+  const { pays, days, cameIn, toCome, usedBefore, planned, left } = early;
+  const [on, start] = [daysWords(days), longDate(month)];
+  const who = pays.length === 1 ? 'The salary' : pays.length === 2 ? 'Both salaries' : 'The salaries';
+  if (usedBefore === null || left === null) {
+    return <p>{who} for this month came in early, on {on}, and {pays.length === 1 ? 'is' : 'are'} part of what the accounts held on {start}. How much of {pays.length === 1 ? 'it' : 'them'} was used before that day, no bank balance here can tell. From {start}, {rand(planned)} is planned.</p>;
+  }
+  return (
+    <>
+      <p>{who} for this month came in early, on {on}. The budget below starts on {start}, so this is the whole month from the day {pays.length === 1 ? 'it' : 'they'} came in:</p>
+      <table className="sum">
+        <tbody>
+          <tr><th scope="row">Came in on {on}</th><td>{rand(cameIn)}</td></tr>
+          {toCome >= 0.5 && <tr><th scope="row">Still to come in</th><td>+{rand(toCome)}</td></tr>}
+          <tr><th scope="row">Used before {start}</th><td>{rand(-usedBefore)}</td></tr>
+          <tr><th scope="row">Planned from {start}</th><td>{rand(-planned)}</td></tr>
+        </tbody>
+        <tfoot><tr><th scope="row">{left >= 0 ? 'Left over' : 'Short'}</th><td><strong className={left < -0.5 ? 'bad' : undefined}>{rand(Math.abs(left))}</strong></td></tr></tfoot>
+      </table>
+      {left < -0.5 && <p style={{ marginTop: 10 }}>Short means that {rand(-left)} more goes out than came in. Overdraft interest comes on top.</p>}
+      <p className="small soft" style={{ marginTop: 10 }}>
+        What was used before {start} is what left each account from the day its salary came in until {longDate(addDays(month, -1))}, less anything else that came in. Whatever was paid in those days is left out of the budget below, so it is not counted twice: those items are at R0, or lower than normal. The payments are under Spending, when you choose those dates.
+      </p>
     </>
   );
 }
@@ -151,7 +266,7 @@ const EditButton = ({ name, onClick }: { name: string; onClick: () => void }) =>
 
 /* ---------- what does not come every month ---------- */
 
-function OnceOff({ view, month, totals, paid, onOpen, onEdit }: { view: Outlook; month: string; totals: MonthTotals; paid: string; onOpen: (cost: OnceCost | 'new') => void; onEdit: () => void }) {
+function OnceOff({ view, month, totals, paid, closed, onOpen, onEdit }: { view: Outlook; month: string; totals: MonthTotals; paid: string; closed: boolean; onOpen: (cost: OnceCost | 'new') => void; onEdit: () => void }) {
   const { data } = useStore();
   const costs = onceCosts(data);
   const here = costs.filter((c) => c.rows.some((r) => r.month === month));
@@ -160,7 +275,7 @@ function OnceOff({ view, month, totals, paid, onOpen, onEdit }: { view: Outlook;
   const now = here.flatMap((c) => c.rows.filter((r) => r.month === month));
 
   const row = (c: OnceCost, facts: (string | false)[], amount: number) => {
-    const opens = canChange(view, c);
+    const opens = !closed && canChange(view, c);
     const inside = (
       <>
         <span className="grow">
@@ -177,7 +292,7 @@ function OnceOff({ view, month, totals, paid, onOpen, onEdit }: { view: Outlook;
   return (
     <section className="group">
       <GroupHead name="Once-off costs" total={sum(now)} totals={sum(now) > 0 ? totals : null} paid={sum(now) > 0 ? paid : ''}>
-        {costs.some((c) => canChange(view, c)) && <EditButton name="Once-off costs" onClick={onEdit} />}
+        {!closed && costs.some((c) => canChange(view, c)) && <EditButton name="Once-off costs" onClick={onEdit} />}
       </GroupHead>
       <p className="small soft">What does not come every month, like a car service, a licence or a burst tyre.</p>
       {here.length > 0 && (
@@ -202,7 +317,7 @@ function OnceOff({ view, month, totals, paid, onOpen, onEdit }: { view: Outlook;
         </>
       )}
       {month >= view.month && !view.old.length && <Room view={view} month={month} />}
-      <button className="button quiet" style={{ margin: '12px 0 20px' }} onClick={() => onOpen('new')}>Add a once-off cost</button>
+      {closed ? <div style={{ height: 20 }} /> : <button className="button quiet" style={{ margin: '12px 0 20px' }} onClick={() => onOpen('new')}>Add a once-off cost</button>}
     </section>
   );
 }

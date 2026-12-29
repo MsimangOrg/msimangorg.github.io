@@ -55,6 +55,13 @@ export function longDate(s: string): string {
 }
 /** 25 January 2027 */
 export const fullDate = (s: string): string => `${longDate(s)} ${parts(s).y}`;
+
+/** "14 and 15 December", or "30 November and 1 December" when the days are not in one month. */
+export function daysWords(days: string[]): string {
+  const sameMonth = days.every((d) => d.slice(0, 7) === days[0].slice(0, 7));
+  const words = days.map((d, i) => (sameMonth && i < days.length - 1 ? String(parts(d).d) : longDate(d)));
+  return words.length < 2 ? words.join('') : `${words.slice(0, -1).join(', ')} and ${words[words.length - 1]}`;
+}
 /** Jan */
 export const monthShort = (s: string): string => MONTHS[parts(s).m - 1].slice(0, 3);
 
@@ -79,6 +86,8 @@ export function addMonths(month: string, n: number): string {
 }
 
 export const nextMonth = (month: string): string => addMonths(month, 1);
+/** Whether this is the name of a pay month: the 25th of some month. */
+export const isPayMonth = (s: string): boolean => /^\d{4}-(0[1-9]|1[0-2])-25$/.test(s);
 export const lastDay = (month: string): string => addDays(nextMonth(month), -1);
 /** Paydays to choose a goal from: every one for three years, then two a year for twelve more. */
 export function goalDates(today: string, chosen: string): string[] {

@@ -3,11 +3,12 @@ import { moment, newId } from '../data/changes.ts';
 import { itWasMe, toAskAbout } from '../data/known.ts';
 import { leftOpen, onceCosts, settleOpen, type OnceCost } from '../data/once.ts';
 import { useStore } from '../data/store.tsx';
-import { daysBetween, fullDate, longDate, shortDate } from '../lib/dates.ts';
-import { accountName, daysAgo, dueDate, lineName, listOf, oldWords, plural } from '../lib/labels.ts';
+import { fullDate, longDate, monthName, monthRange, shortDate } from '../lib/dates.ts';
+import { accountName, daysAgo, lineName, listOf, oldWords, plural } from '../lib/labels.ts';
 import { rand, randCents } from '../lib/money.ts';
-import { accountsOf, isDaily, leftToUse, limitOf, notJoined, statementsDue, type LineStatus } from '../lib/month.ts';
-import { limitStep, moneyMoves, outlook, type Move, type Outlook } from '../lib/outlook.ts';
+import { accountsOf, earlyPay, isDaily, leftToUse, limitOf, notJoined, statementsDue, type LineStatus } from '../lib/month.ts';
+import { billsOf, limitStep, moneyMoves, nextOpen, outlook, type Move, type Outlook } from '../lib/outlook.ts';
+import { monthTotals } from '../lib/plan.ts';
 import { deviceName } from '../lib/safety.ts';
 import type { Data, Debt, Device, FamilyCode, Txn } from '../lib/types.ts';
 import { BalanceSheet } from '../ui/balance.tsx';
@@ -36,6 +37,7 @@ export function Now() {
   const [open, setOpen] = useState<Open | null>(null);
   const { status } = view;
   const { daily } = status;
+  const next = nextOpen(view, today);
 
   return (
     <>
@@ -69,9 +71,11 @@ export function Now() {
 
       <main className="page two">
         <div>
+          {next && <NextMonth month={next} />}
           <ToDo view={view} onOpen={setOpen} />
           <section className="section">
-            <header><h2>Spending this month</h2></header>
+            <header><h2>Spending this month</h2><a className="link" href="#/budget">Change the budget</a></header>
+            <p className="small soft">{monthName(view.month, view.month)} runs from {monthRange(view.month)}.</p>
             <Updates onUpdate={(account) => setOpen({ is: 'balance', account })} />
             <Meters lines={status.lines.filter((s) => isDaily(s.line))} />
           </section>
@@ -96,6 +100,24 @@ export function Now() {
       {open?.is === 'family-code' && <FamilyCodeSheet code={open.code} onClose={() => setOpen(null)} />}
       {open?.is === 'password' && <PasswordSheet why="That device is signed out. Someone knows your password, so choose a new one now." onClose={() => setOpen(null)} />}
     </>
+  );
+}
+
+/* ---------- the month that comes next ---------- */
+
+/** The next pay month, from the day it opens: what it holds so far, and the way to set it up before the salaries land. */
+function NextMonth({ month }: { month: string }) {
+  const { data } = useStore();
+  const { income, out, left } = monthTotals(data.lines, month, data.monthLines);
+  const name = monthName(month, month);
+  return (
+    <div className="notice">
+      <Icon name="budget" />
+      <div className="grow">
+        <b>{name} is open.</b> It starts on {longDate(month)}. {rand(income)} comes in and {rand(out)} is planned, so {left >= 0 ? `${rand(left)} is left over` : `it is ${rand(-left)} short`}.
+        <div className="actions"><a className="button quiet" href={`#/budget?show=${month}`}>Set up {name}</a></div>
+      </div>
+    </div>
   );
 }
 
@@ -354,14 +376,7 @@ function Meters({ lines }: { lines: LineStatus[] }) {
 
 function Bills({ view, onOpen }: { view: Outlook; onOpen: (o: Open) => void }) {
   const { data, today } = useStore();
-  const { month } = view;
-  const order = (s: LineStatus) => dueDate(s.line, month) ?? '9';
-  const bills = view.status.lines
-    .filter((s) => s.line.track === 'bill' && s.line.grp !== 'income' && s.planned > 0)
-    .sort((a, b) => order(a).localeCompare(order(b)));
-  const open = bills.filter((s) => !s.done);
-  const done = bills.filter((s) => s.done);
-  const toPay = open.reduce((sum, s) => sum + s.left, 0);
+  const { open, paid, toPay } = useMemo(() => billsOf(data, view, today), [data, view, today]);
   return (
     <section className="section">
       <header>
@@ -370,47 +385,40 @@ function Bills({ view, onOpen }: { view: Outlook; onOpen: (o: Open) => void }) {
       </header>
       {open.length === 0 && <p className="state good"><Icon name="check" size={20} />Everything for this month is paid.</p>}
       <ul className="rows">
-        {open.map((s) => {
-          const due = dueDate(s.line, month);
-          // Debit orders can take a day or two to go through.
-          const late = due !== null && daysBetween(due, today) >= 2;
+        {open.map(({ status: s, due, late }) => {
           const name = lineName(s.line, data);
           return (
-            <li key={s.line.id} className="row">
+            <li key={s.line.id}>
               <button
-                className="tick"
-                aria-label={`Mark ${name} as paid`}
-                onClick={() => onOpen({ is: 'entry', title: `Paid: ${name}`, start: { line_id: s.line.id, amount: -s.left, account: s.line.account, on_date: late ? due : today, what: s.line.name } })}
+                className="row"
+                onClick={() => onOpen({ is: 'entry', title: `Paid: ${name}`, start: { line_id: s.line.id, amount: -s.left, account: s.line.account, on_date: late ? due! : today, what: s.line.name } })}
               >
-                <i />
-              </button>
-              <span className="grow">
-                <span className="name">{name}</span>
-                <span className="sub">
-                  {s.line.account}{due && (late ? `, was due ${shortDate(due)}. Paid already?` : `, due ${shortDate(due)}`)}{s.used > 0 && `, ${rand(s.used)} paid so far`}
+                <span className="tick" aria-hidden="true"><i /></span>
+                <span className="grow">
+                  <span className="name"><span className="unseen">Mark as paid: </span>{name}</span>
+                  <span className="sub">
+                    {s.line.account}{due && (late ? `, was due ${shortDate(due)}. Paid already?` : `, due ${shortDate(due)}`)}{s.used > 0 && `, ${rand(s.used)} paid so far`}
+                  </span>
                 </span>
-              </span>
-              <span className="amount num">{randCents(s.left)}</span>
+                <span className="amount num">{randCents(s.left)}</span>
+              </button>
             </li>
           );
         })}
+        {/* What is paid stays in the list, greyed out, so the whole month is in one place. */}
+        {paid.map(({ status: s, paidOn }) => (
+          <li key={s.line.id}>
+            <a className="row paid" href={`#/spending?show=${s.line.id}`}>
+              <span className="tick on" aria-hidden="true"><i><Icon name="check" size={16} /></i></span>
+              <span className="grow">
+                <span className="name">{lineName(s.line, data)}</span>
+                <span className="sub">{s.line.account}, paid{paidOn && ` ${shortDate(paidOn)}`}</span>
+              </span>
+              <span className="amount num">{randCents(s.used)}</span>
+            </a>
+          </li>
+        ))}
       </ul>
-      {done.length > 0 && (
-        <details>
-          <summary>{done.length} paid</summary>
-          <ul className="rows">
-            {done.map((s) => (
-              <li key={s.line.id}>
-                <a className="row" href={`#/spending?show=${s.line.id}`}>
-                  <span className="good"><Icon name="check" size={22} /></span>
-                  <span className="grow name">{lineName(s.line, data)}</span>
-                  <span className="amount num">{randCents(s.used)}</span>
-                </a>
-              </li>
-            ))}
-          </ul>
-        </details>
-      )}
     </section>
   );
 }
@@ -429,13 +437,15 @@ function MonthEnd({ view, onOpen }: { view: Outlook; onOpen: (o: Open) => void }
       </section>
     );
   }
-  const noSalary = status.lines.filter((s) => s.line.slot === 'salary').every((s) => s.planned === 0);
+  const salaries = status.lines.filter((s) => s.line.slot === 'salary');
+  const noSalary = salaries.every((s) => s.planned === 0) || (earlyPay(data, view.month).length > 0 && salaries.every((s) => s.left === 0));
   const better = -status.behind;
   const saving = data.lines.find((l) => l.slot === 'goalsave' && !l.archived);
   const giving = data.lines.find((l) => l.slot === 'family' && !l.archived);
   const steps: [string, number][] = [
     ['Still coming in', sum.toCome],
     ['Bills still to pay', -sum.bills],
+    ['Overdraft interest, about', -sum.interest],
     ['Food, transport and daily costs', -sum.daily],
     ['Giving, miscellaneous and the rest', -sum.other],
   ];

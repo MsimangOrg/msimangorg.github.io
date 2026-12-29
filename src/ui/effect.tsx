@@ -5,9 +5,9 @@ import { fullDate, longDate, monthName, parts, shortDate } from '../lib/dates.ts
 import { goalsOf, isDebtGoal, newlyLate, type Goal } from '../lib/goals.ts';
 import { listOf } from '../lib/labels.ts';
 import { mask, rand, unhidden } from '../lib/money.ts';
-import { isDaily } from '../lib/month.ts';
+import { isDaily, leftIn } from '../lib/month.ts';
 import { firstExtra, freeFrom, outlook, roomFor, type Outlook } from '../lib/outlook.ts';
-import { limitSteps, monthTotals, plannedFor } from '../lib/plan.ts';
+import { limitSteps, plannedFor } from '../lib/plan.ts';
 import type { Data, Line } from '../lib/types.ts';
 import { Icon } from './kit.tsx';
 
@@ -50,7 +50,7 @@ function rowsFor(before: State, after: State, month: string | null, once: boolea
     add('Left for food, transport and daily costs', ({ view }) => rand(view.status.daily.safe));
     add(`Left to use on ${longDate(before.view.status.end)}`, ({ view }) => (view.status.sum ? rand(view.status.sum.end) : null), { always: once });
   } else if (month) {
-    add(`Left for the debts ${inMonth}`, ({ data }) => rand(monthTotals(data.lines, month, data.monthLines).left), { always: once });
+    add(`Left for the debts ${inMonth}`, ({ data }) => rand(leftIn(data, month)), { always: once });
     if (once) add('Food, transport and daily costs', planned(isDaily));
   }
   if (once) {

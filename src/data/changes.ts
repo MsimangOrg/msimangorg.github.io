@@ -81,6 +81,16 @@ export const loanNow = (debt: Debt, owed: number, today: string): Change => ({ d
  * so looking back still shows the budget as it was. A new line starts in that month.
  */
 export function everyMonthFrom(data: Data, line: Line, month: string): Change[] {
+  const rows = keptBefore(data, line, month);
+  // Another month keeps its own amount, unless the whole line goes.
+  for (const own of data.monthLines) {
+    if (own.line_id === line.id && (line.archived ? own.month >= month : own.month === month)) rows.push({ line_id: line.id, month: own.month, amount: null });
+  }
+  return [{ do: 'save-line', line }, ...(rows.length ? [{ do: 'set-months' as const, rows }] : [])];
+}
+
+/** The pay months before `month` that would follow a new normal amount, each with the amount it had until now. */
+function keptBefore(data: Data, line: Line, month: string): MonthAmount[] {
   const known = data.lines.find((l) => l.id === line.id);
   const before = known ? normalAmount(known) : 0;
   const rows: MonthAmount[] = [];
@@ -89,10 +99,15 @@ export function everyMonthFrom(data: Data, line: Line, month: string): Change[] 
       if (!overrideFor(line, m, data.monthLines)) rows.push({ line_id: line.id, month: m, amount: before });
     }
   }
-  // Another month keeps its own amount, unless the whole line goes.
-  for (const own of data.monthLines) {
-    if (own.line_id === line.id && (line.archived ? own.month >= month : own.month === month)) rows.push({ line_id: line.id, month: own.month, amount: null });
-  }
+  return rows;
+}
+
+/**
+ * A new normal amount for a line that is not changed from the budget of one month, like the instalment of a loan.
+ * The pay months behind `month` keep what they had, and every month with its own amount keeps that one.
+ */
+export function normalFrom(data: Data, line: Line, month: string): Change[] {
+  const rows = keptBefore(data, line, month);
   return [{ do: 'save-line', line }, ...(rows.length ? [{ do: 'set-months' as const, rows }] : [])];
 }
 

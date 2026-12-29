@@ -115,7 +115,7 @@ describe('what can really be used', () => {
   it('comes to what is left on the last day, line by line', () => {
     const { sum, landing } = monthStatus(withLimit(22000), JAN, '2027-01-25');
     // Rent, saving, the loan and the car, and R280 interest. Then R8,000 for food and fuel.
-    expect(sum).toEqual({ now: 2000, toCome: 30000, bills: 16280, daily: 8000, other: 0, end: 7720 });
+    expect(sum).toEqual({ now: 2000, toCome: 30000, bills: 16000, interest: 280, daily: 8000, other: 0, end: 7720 });
     expect(sum!.end).toBe(22000 - landing!);
   });
 

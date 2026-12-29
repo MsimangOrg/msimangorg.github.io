@@ -106,6 +106,129 @@ export interface OldBalance {
   salary: boolean;
 }
 
+/* ---------- salaries that came in before the plan began ---------- */
+
+/** A salary that pays for the first pay month of the plan, and came in before that month began. */
+export interface EarlyPay {
+  line: Line;
+  account: string;
+  /** The first day it came in. */
+  on: string;
+  amount: number;
+  /** The part of it that the month's budget counts on. The rest is not in its budget. */
+  counted: number;
+}
+
+/** The salary payments that came in early for the first pay month of the plan, added up for each budget line. */
+function paidEarly(data: Pick<Data, 'lines' | 'txns' | 'household'>): Map<string, { account: string; on: string; amount: number }> {
+  const first = data.household.plan_from;
+  const lines = salaryLines(data);
+  const found = new Map<string, { account: string; on: string; amount: number }>();
+  for (const t of data.txns) {
+    if (!t.line_id || !lines.has(t.line_id) || t.amount <= 0) continue;
+    const { y, m, d } = parts(t.on_date);
+    if (d < PAYDAY - EARLIEST || d >= PAYDAY || iso(y, m, PAYDAY) !== first) continue;
+    const pay = found.get(t.line_id);
+    found.set(t.line_id, pay ? { ...pay, on: t.on_date < pay.on ? t.on_date : pay.on, amount: r2(pay.amount + t.amount) } : { account: t.account, on: t.on_date, amount: t.amount });
+  }
+  return found;
+}
+
+/**
+ * The plan starts on a payday, with what the accounts held on that day. A salary that came in early for that
+ * first month is in those balances already: it is that month's income, and it comes in no second time.
+ * Later months need none of this, because they start on the day their salary lands. A salary that the
+ * month's budget leaves out, with nothing planned for it, is not this month's.
+ */
+export function earlyPay(data: Pick<Data, 'lines' | 'txns' | 'household' | 'monthLines'>, month: string): EarlyPay[] {
+  const first = data.household.plan_from;
+  if (month !== first) return [];
+  const found = paidEarly(data);
+  // In the order of the budget.
+  return data.lines.flatMap((line): EarlyPay[] => {
+    const pay = found.get(line.id);
+    const counted = pay ? r2(Math.min(pay.amount, plannedFor(line, first, data.monthLines))) : 0;
+    return pay && counted > 0 ? [{ line, ...pay, counted }] : [];
+  });
+}
+
+/**
+ * Before this app could tell that a salary came in early, a first month kept such a salary at R0, so that it was
+ * not expected a second time. Read through this, that month plans its salary like every other month, and
+ * `earlyPay` sees that it is there already. Only where all of it came in: then nothing is expected that was
+ * not expected before, and no figure on Now or in the plan moves. What is saved stays as it was, because a
+ * phone that still has an older version of the app open reads the same budget.
+ */
+export function withEarlySalaries<T extends Pick<Data, 'lines' | 'txns' | 'household' | 'monthLines'>>(data: T): T {
+  const paid = paidEarly(data);
+  if (!paid.size) return data;
+  const first = data.household.plan_from;
+  const normal = new Map(data.lines.filter((l) => !l.archived).map((l) => [l.id, l.amount]));
+  const monthLines = data.monthLines.filter((m) => {
+    const [pay, amount] = [paid.get(m.line_id), normal.get(m.line_id)];
+    const allOfIt = pay !== undefined && amount !== undefined && amount > 0 && pay.amount >= amount - 0.005;
+    return !(allOfIt && m.month === first && m.amount === 0 && !Object.keys(m.taken ?? {}).length);
+  });
+  return monthLines.length === data.monthLines.length ? data : { ...data, monthLines };
+}
+
+/** How much of what a pay month plans to come in was there before it began. */
+export const cameBefore = (data: Pick<Data, 'lines' | 'txns' | 'household' | 'monthLines'>, month: string): number =>
+  r2(earlyPay(data, month).reduce((sum, p) => sum + p.counted, 0));
+
+/**
+ * What the budget of a pay month adds to the accounts from its first day on: what still comes in, less everything
+ * planned. This is what the debts come down by, or the overdraft grows by when it is negative.
+ */
+export const leftIn = (data: Pick<Data, 'lines' | 'txns' | 'household' | 'monthLines'>, month: string): number =>
+  r2(monthTotals(data.lines, month, data.monthLines).left - cameBefore(data, month));
+
+/**
+ * What went out of an account between the day its salary came in early and the first payday of the plan, less
+ * anything else that came in: the part of that salary that was used before the month began. Null when no bank
+ * balance can tell.
+ */
+export function usedBefore(data: Pick<Data, 'balances' | 'txns' | 'lines' | 'household'>, pay: EarlyPay): number | null {
+  const [then, start] = [balanceAtStart(data, pay.account, pay.on), balanceAtStart(data, pay.account, data.household.plan_from)];
+  return then === null || start === null ? null : r2(pay.amount - (start - then));
+}
+
+/** A pay month whose salaries came in before it began, added up from the day they came in. */
+export interface EarlyMonth {
+  pays: EarlyPay[];
+  /** The days they came in, the first one first. */
+  days: string[];
+  /** What really came in early. */
+  cameIn: number;
+  /** What the budget still expects to come in once the month has begun. */
+  toCome: number;
+  /** What was used of it before the month began. Null when no bank balance can tell. */
+  usedBefore: number | null;
+  /** Everything the budget plans from the first day of the month on. */
+  planned: number;
+  /** What is left of all of it. Negative when more goes out than came in. Null with `usedBefore`. */
+  left: number | null;
+}
+
+export function earlyMonth(data: Pick<Data, 'lines' | 'txns' | 'household' | 'monthLines' | 'balances'>, month: string): EarlyMonth | null {
+  const pays = earlyPay(data, month);
+  if (!pays.length) return null;
+  const totals = monthTotals(data.lines, month, data.monthLines);
+  const cameIn = r2(pays.reduce((sum, p) => sum + p.amount, 0));
+  const toCome = r2(totals.income - cameBefore(data, month));
+  const each = pays.map((p) => usedBefore(data, p));
+  const used = each.some((u) => u === null) ? null : r2(each.reduce<number>((sum, u) => sum + u!, 0));
+  return {
+    pays,
+    days: [...new Set(pays.map((p) => p.on))].sort(),
+    cameIn,
+    toCome,
+    usedBefore: used,
+    planned: totals.out,
+    left: used === null ? null : r2(cameIn + toCome - used - totals.out),
+  };
+}
+
 /** Accounts whose last balance is too old to say what to do with the money. */
 export function oldBalances(data: Data, today: string): OldBalance[] {
   const starts = earlyStarts(data);
@@ -181,8 +304,11 @@ export interface MonthStatus {
   interestToCome: number;
   /** `held` is the part of what is left that had better not be spent, because the month is behind plan or the bank would not pay it. */
   daily: { planned: number; used: number; left: number; held: number; safe: number; perDay: number };
-  /** From what can be spent now to what can still be spent on the last day. Null until the balances are known. */
-  sum: { now: number; toCome: number; bills: number; daily: number; other: number; end: number } | null;
+  /**
+   * From what can be spent now to what can still be spent on the last day. `bills` is what "Still to pay" adds up to,
+   * and `interest` the overdraft interest that is still to be charged. Null until the balances are known.
+   */
+  sum: { now: number; toCome: number; bills: number; interest: number; daily: number; other: number; end: number } | null;
   /** Laid out for others and not paid back yet. */
   owedBack: number;
   /** Money that left the accounts and that no recorded transaction explains, all together and for each account. */
@@ -279,6 +405,8 @@ export function monthStatus(data: Data, month: string, today: string): MonthStat
   const accounts = accountsOf(data);
   const txns = txnsIn(data, month, starts);
   const used = usedOn(txns);
+  // A salary that came in before the month began is received, though no payment in this month shows it.
+  const early = new Map(earlyPay(data, month).map((p) => [p.line.id, p.counted]));
 
   // The plan as it stood on payday sets this month's target.
   const startBalances = accounts.map((a) => balanceAtStart(data, a, startOf(month, a, starts)));
@@ -290,7 +418,7 @@ export function monthStatus(data: Data, month: string, today: string): MonthStat
     .filter((l) => inBudget(l, month, data.monthLines))
     .map((line) => {
       const sign = line.grp === 'income' ? 1 : -1;
-      const spent = r2(sign * (used.get(line.id) ?? 0));
+      const spent = r2(sign * (used.get(line.id) ?? 0) + (early.get(line.id) ?? 0));
       let planned = plannedFor(line, month, data.monthLines);
       // Extra money the plan sends to a loan this month belongs on that loan's line.
       if (line.debt_id && first?.debts[line.debt_id]) planned = Math.max(planned > 0 ? first.debts[line.debt_id].paid : 0, 0);
@@ -343,9 +471,9 @@ export function monthStatus(data: Data, month: string, today: string): MonthStat
   let sum: MonthStatus['sum'] = null;
   if (position !== null) {
     const now = r2(position + (limit ?? 0));
-    const bills = r2(leftOn(lines.filter((s) => s.line.grp !== 'income' && s.line.track === 'bill')) + interestToCome);
-    const other = r2(toGo + interestToCome - bills - dailyLeft);
-    sum = { now, toCome: r2(toCome), bills, daily: safe, other, end: r2(now + toCome - bills - safe - other) };
+    const bills = leftOn(lines.filter((s) => s.line.grp !== 'income' && s.line.track === 'bill'));
+    const other = r2(toGo - bills - dailyLeft);
+    sum = { now, toCome: r2(toCome), bills, interest: interestToCome, daily: safe, other, end: r2(now + toCome - bills - interestToCome - safe - other) };
   }
 
   const passthrough = new Set(data.lines.filter((l) => l.slot === 'passthrough').map((l) => l.id));
@@ -436,7 +564,8 @@ export function planInput(data: Data, from: string, overdraft: number, now: Mean
         fee: d.fee,
         extra: d.extra,
       })),
-    leftFor: (month) => monthTotals(data.lines, month, data.monthLines).left + (month >= from ? extra : 0),
+    // What came in before the first month began is in the overdraft it starts with, so `leftIn` does not count it again.
+    leftFor: (month) => leftIn(data, month) + (month >= from ? extra : 0),
     instalmentFor,
     goals: { overdraft: data.household.overdraft_by, loan: data.household.loans_by, car: data.household.car_by },
   };

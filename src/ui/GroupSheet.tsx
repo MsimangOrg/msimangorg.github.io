@@ -8,7 +8,7 @@ import { accountsOf } from '../lib/month.ts';
 import { OVERDRAFT_INTEREST, inBudget, monthTotals, overrideFor, plannedFor, shareOf } from '../lib/plan.ts';
 import type { Data, Group, Line } from '../lib/types.ts';
 import { Effect } from './effect.tsx';
-import { FIXED, IntoSelect, SpanChoice } from './forms.tsx';
+import { FIXED, IntoSelect, SpanChoice, savedWords } from './forms.tsx';
 import { AddItem, ItemRow, Together, useItems, type Typed } from './items.tsx';
 import { Choice, Sheet } from './kit.tsx';
 import { AMOUNT, submit, useSave } from './saving.tsx';
@@ -60,7 +60,7 @@ export function GroupSheet({ group, month, onClose }: { group: Group; month: str
     const wrong = items.find((i) => i.bad);
     if (wrong) return setOpen(wrong.line.id);
     if (!changes.length) return onClose();
-    void save(changes, 'Budget changed.');
+    void save(changes, savedWords(month, span));
   };
 
   return (
